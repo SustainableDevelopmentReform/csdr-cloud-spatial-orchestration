@@ -77,8 +77,10 @@ reconciles the deploy branch within a minute.
 4. **Use explicit kustomizations**, not directory auto-discovery, so that adding a directory is a
    reviewed include, not an implicit deploy.
 5. **Render in CI.** A `kubectl kustomize` render of every overlay plus a contract check (digest
-   images, no literal secrets, resource bounds, suspend state) on every pull request catches most
-   mistakes before Flux does.
+   images, no literal secrets, resource bounds, flag and worker coherence) on every pull request
+   catches most mistakes before Flux does. The rule list is in
+   [new-project-deployment.md](new-project-deployment.md#flux-manifest-check-contract) (checked
+   2026-11-24).
 6. **Do not use the scheduler as a queue.** A per-minute `CronWorkflow` to poll for work is a
    change-management problem as well as a cost problem: every suspend and unsuspend is a commit.
    See [../30-processing/compute-placement.md](../30-processing/compute-placement.md).

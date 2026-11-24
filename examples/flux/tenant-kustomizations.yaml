@@ -1,0 +1,76 @@
+# The three Flux Kustomizations for one tenant (a derived project) on a shared cluster.
+#
+# Goes to: clusters/<env>/<tenant>.yaml in the Flux repository, applied by the root `flux-system`
+# Kustomization next to clusters-kustomizations.yaml.
+#
+# Chain: <tenant>-app-migrate -> <tenant>-app -> <tenant>-workers (dependsOn plus wait: true).
+#   - A tenant failure never holds the shared `apps` or `workflows` Kustomizations not ready, and
+#     tenant prune never touches shared objects.
+#   - The migrate Job (app-migrate-job.yaml) completes before the Deployment rolls to the image
+#     that needs the new schema.
+#   - Workers start only once the app they poll is healthy.
+# A derived project deployment runs this chain (checked 2026-11-24).
+#
+# Moving a running tenant out of a shared Kustomization is an ownership handover, not a recreate:
+# keep object names identical, and for the transition render byte-identical objects from both the
+# old and the new Kustomization. Both apply through the same server-side-apply field manager
+# (kustomize-controller), so two different renders overwrite each other on every reconcile
+# (replicas, probes and strategy flip back and forth, rolling pods each time). Point the old path
+# at the new overlay, mark the shared objects `kustomize.toolkit.fluxcd.io/prune: disabled`, let the
+# new Kustomization reconcile last, then remove the old path in the next pull request. See
+# docs/10-components/cluster-flux-argo.md (Multi-tenant lessons).
+#
+# Placeholders: <tenant>, <env>. Directory layout: repo-layout.md.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: <tenant>-app-migrate
+  namespace: flux-system
+spec:
+  dependsOn:
+    - name: infra-configs
+  interval: 10m
+  timeout: 10m # long enough for the slowest migration; wait: true waits for Job completion
+  sourceRef:
+    kind: GitRepository
+    name: flux-system # or a tenant-owned GitRepository pointing at a private tenant repository
+  path: ./tenants/<tenant>/app/migrate
+  prune: true # the previous release's Job is pruned when the digest-named Job replaces it
+  wait: true
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: <tenant>-app
+  namespace: flux-system
+spec:
+  dependsOn:
+    - name: <tenant>-app-migrate
+  interval: 10m
+  timeout: 5m
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  path: ./tenants/<tenant>/app/<env>
+  prune: true
+  wait: true
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: <tenant>-workers
+  namespace: flux-system
+spec:
+  # Requires the namespace <proj>-<tenant>-workers-ns and the worker key Secret(s), both created
+  # by Terraform. Pause one worker with `replicas: 0` in its file; suspend this Kustomization only
+  # for an emergency stop, and record it, because a suspended Kustomization also stops pruning.
+  dependsOn:
+    - name: <tenant>-app
+  interval: 10m
+  timeout: 5m
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  path: ./tenants/<tenant>/workers
+  prune: true
+  wait: true

@@ -100,9 +100,9 @@ One pull request per item, in project-named files, opt-in variables defaulting t
 | App instance (`web_app` module): namespace, secret, IRSA service account, docs bucket | |
 | Private bucket (versioned, no public access) and, if needed, a public preview bucket with CORS limited to the project origin | **Never write project data to the shared public bucket.** |
 | Grants: the Argo workflow SA and the app SA get read/write on the project buckets | By prefix, not per object version. |
-| ECR repositories, one per derived image, immutable tags, scan on push, lifecycle policy | |
+| ECR repositories, one per derived image, immutable tags, scan on push, lifecycle policy | Rule 1 protects release tags; every digest Flux deploys must stay inside the keep-newest window. See [infrastructure-terraform.md section 10.3](../10-components/infrastructure-terraform.md#103-recommended-design). |
 | GitHub OIDC role per derived repository | Trust the exact `repo:<org>/<repo>:ref:refs/heads/main` subject, or the immutable repository-ID subject format; push to its own repository only. |
-| Worker key secrets: Secrets Manager to Kubernetes Secret with a precondition on hostname and organisation | Opt-in flag. |
+| Worker namespace `<proj>-<tenant>-workers-ns` and worker key Secrets: Secrets Manager to Kubernetes Secret with a precondition on hostname, organisation and credential type | Opt-in. The worker Deployments run there with no cloud identity. |
 
 Recommended for a rebuild: a `tenant` module that creates all of the above from one map entry, so a
 new project is one block in a tfvars file and one apply of a tenant-scoped state. The rebuild layout
@@ -112,14 +112,77 @@ tenant plan never touches shared resources.
 
 ## Step 4: GitOps additions (Flux)
 
+In the Flux examples the derived project's code is `<tenant>` and the platform's is `<proj>`, so
+tenant names read `<proj>-<tenant>-...`. A derived project deployment uses this shape (checked
+2026-11-24).
+
 | Addition | Notes |
 |---|---|
-| `apps/base/<app>-<proj>/` and `apps/<env>/<app>-<proj>/` | Copy the closest existing instance. Pin the image by digest. Set `ACCESS_CONTROL_ALLOW_ANONYMOUS_PUBLIC` deliberately. |
-| A separate `Kustomization` for the tenant | So its health does not block the shared apps. |
-| `workflows/<env>/templates/<proj>-*.yaml` | One `WorkflowTemplate` per worker or pipeline. Own service account, role and binding per worker type. Override `archiveLogs` deliberately. |
-| Queue work | Do **not** add a per-minute `CronWorkflow`. Run a long-lived poller or submit on demand. See [../30-processing/compute-placement.md](../30-processing/compute-placement.md). |
-| A manifest-check CI job | Render all overlays, enforce digest images, no literal secrets, resource bounds, suspend state. |
+| `tenants/<tenant>/app/{base,<env>}/` | Copy the closest existing instance. Pin the image by digest. Set `ACCESS_CONTROL_ALLOW_ANONYMOUS_PUBLIC` deliberately. Harden from the start: 2 replicas, `maxSurge: 1` and `maxUnavailable: 0`, liveness on `/api/v0/healthcheck` and readiness on `/api/v0/readiness`, a PodDisruptionBudget with `minAvailable: 1`, preferred pod anti-affinity on the hostname. |
+| `tenants/<tenant>/app/migrate/` | The migrate Job, named with the first 12 hex characters of the image digest ([app-migrate-job.yaml](../../examples/flux/app-migrate-job.yaml)). The app image does not migrate on start-up. |
+| `clusters/<env>/<tenant>.yaml`: three Kustomizations | `<tenant>-app-migrate` -> `<tenant>-app` -> `<tenant>-workers`, each with `dependsOn`, `prune: true` and `wait: true` ([tenant-kustomizations.yaml](../../examples/flux/tenant-kustomizations.yaml)). The Job completes before the Deployment rolls to the image that needs the new schema; the tenant's health never blocks the shared apps. If the tenant already runs under a shared Kustomization, follow the ownership-handover rule in [cluster-flux-argo.md](../10-components/cluster-flux-argo.md#multi-tenant-lessons) (item 7). |
+| `tenants/<tenant>/workers/` | Queue work. Do **not** add a per-minute `CronWorkflow`. One long-running Deployment poller per worker kind ([worker-deployment.yaml](../../examples/flux/worker-deployment.yaml)) in the Terraform-created namespace `<proj>-<tenant>-workers-ns`, or submit on demand. See [../30-processing/compute-placement.md](../30-processing/compute-placement.md). |
+| Tenant `WorkflowTemplate`s (only for real pipelines) | In a tenant workflow namespace, not the shared `argo` namespace. One template per pipeline, own service account, role and binding per worker type. Override `archiveLogs` deliberately. |
+| A manifest-check CI job, required on the deploy branch | Render every Kustomization and enforce the [Flux manifest-check contract](#flux-manifest-check-contract) below. |
 | README and `AGENTS.md` naming the deploy branch | |
+
+### Flux manifest-check contract
+
+A derived project's manifest check (checked 2026-11-24) renders every Flux Kustomization with
+`kubectl kustomize` on each pull request and refuses the change if any rule below fails. Write the
+check from the target design, not from what is deployed today: a check that encodes the current
+shape locks in its anti-patterns. Keep one refusal test per rule.
+
+Whole repository:
+
+- [ ] Discover the Kustomizations from `clusters/<env>/` (emulate Flux's generated
+      `kustomization.yaml` if that directory has none) and render every path; a render error fails.
+- [ ] No duplicate object within a Kustomization, and none across Kustomizations except an explicit,
+      reviewed transition list during an ownership handover.
+- [ ] No literal Secret data: no `Secret` with `data` or `stringData` outside `flux-system`.
+- [ ] No `envFrom` anywhere; every environment variable is explicit.
+- [ ] No `:latest` image; tenant images are pinned by digest in the tenant's own registry
+      repository.
+- [ ] No `CronWorkflow` that fires more often than every 60 minutes. Legacy entries, if any, sit on a
+      reviewed allow-list and may only get slower.
+- [ ] Tenant objects come only from tenant Kustomizations, and none sit in shared namespaces such as
+      `argo`.
+- [ ] The tenant chain is fixed: API version, paths, `dependsOn`, `prune`, `wait`; the app and
+      migrate Kustomizations are never suspended.
+
+App rules (tenant app Deployment):
+
+- [ ] Replicas at least 2, `maxSurge >= 1`, `maxUnavailable: 0`, liveness and readiness probes,
+      preferred anti-affinity, and a PodDisruptionBudget with `1 <= minAvailable < replicas`.
+- [ ] Explicit env, Secret references only to the instance Secret, no development or MFA bypass
+      flags.
+- [ ] A migrate Job exists with the **same digest** as the Deployment, a name ending in the first
+      12 hex characters of that digest, only the Deployment's database and auth Secret references,
+      and no `app` label (so Services and the PodDisruptionBudget never select it).
+
+Worker rules (every Deployment labelled `app.kubernetes.io/part-of: <tenant>-workers`):
+
+- [ ] Namespace `<proj>-<tenant>-workers-ns`; a ServiceAccount with no
+      `eks.amazonaws.com/role-arn`; `automountServiceAccountToken: false`; `strategy: Recreate`.
+- [ ] Image pinned by digest in the tenant's toolkit repository.
+- [ ] Command parsed strictly: `csdr <kind> worker [--connector <c>] --poll-seconds <n>
+      [--quiet-empty] [--heartbeat-file /tmp/<file>]`, with `<n>` inside the range your rate budget
+      allows; anything else is refused.
+- [ ] Exactly one workload-key variable from the matching Secret; no `CSDR_API_KEY` and no AWS key
+      variables; `AWS_EC2_METADATA_DISABLED=true`.
+- [ ] Bounded resources (for example CPU at most 1, memory at most 2Gi) and
+      `terminationGracePeriodSeconds` at least the longest item (240 s or more).
+- [ ] Only an exec liveness probe that references the heartbeat file; no readiness or startup probe.
+- [ ] Values the worker shares with the app (for example an allowed source URL list) equal the
+      app's.
+
+Flag and worker coherence:
+
+- [ ] A feature flag that is off in the app implies `replicas: 0` for every worker that serves it.
+- [ ] A legacy `CronWorkflow` for a queue is suspended before its worker Deployment scales above 0,
+      so two consumers never poll the same queue.
+- [ ] Pausing a worker while its flag is on needs a reviewed list entry, so a pause is a deliberate
+      change.
 
 ## Step 5: release flow
 
@@ -128,9 +191,23 @@ tenant plan never touches shared resources.
 3. `workflow_dispatch` publisher reuses CI at the same SHA, builds `linux/amd64` from a pinned base,
    labels source and commit, assumes the project OIDC role, pushes an immutable tag
    `<sha>-<run>-<attempt>`, reads the digest back, saves a receipt.
-4. One Flux pull request pins the digest with writer flags off, enables flags with queues
-   suspended, and unsuspends after verification, **as one reviewed change with a checklist**, not
-   five pull requests.
+4. **Image composition belongs in the image's repository, not the GitOps repository.** If the
+   deployed image is a composition (for example the core app image plus a private bundle layered
+   on top), keep its Dockerfile and publish workflow in the app repository, behind the same CI and
+   an OIDC role that trusts that repository's protected branch. The GitOps repository holds
+   manifests only; using it as a CI host (long-lived release branches, a role trusting a GitOps
+   branch) is the pattern a derived project moved away from (checked 2026-11-24).
+5. **One release pull request per release** in the Flux repository: pin the digest in the
+   Deployment and the migrate Job together (a release script that rewrites both files avoids
+   mistakes), set writer flags, set worker replicas, and record the verification steps in a
+   checklist in the pull request body, **as one reviewed change**, not five pull requests. The
+   manifest check must pass. Merging deploys in order: migrate Job, then app, then workers.
+6. **Evidence goes to a private release ledger, not to git.** Receipts, test output, plan files,
+   acceptance notes and incident notes go under a private object-store prefix, for example
+   `s3://<private-bucket>/release-ledger/{receipts,acceptance,applies,incidents,evidence}/`. A
+   prefix is enough; no repository is needed. Pull request bodies summarise and link the ledger
+   paths. A derived project moved hundreds of evidence files out of git branches this way
+   (checked 2026-11-24).
 
 ## Step 6: the ingestion pathway
 
@@ -161,11 +238,17 @@ and the planned upstream version is noted.
 - [ ] Inherited publish workflows disabled; `main` protected; `AGENTS.md` added.
 - [ ] ECR repositories and OIDC roles exist before the first project image is built.
 - [ ] Subdomain, certificate, SES identity, app instance, buckets, grants applied in tenant files.
-- [ ] Flux overlay added under its own `Kustomization`, image pinned by digest.
+- [ ] Flux overlay added under its own `Kustomization` chain (migrate Job, app, workers), image
+      pinned by digest, app hardened (2 replicas, surge 1 / unavailable 0, probes, PDB).
 - [ ] Workspace admin with 2FA named; catalogue API key and worker keys issued and stored.
-- [ ] Manifest-check CI in the GitOps repository.
+- [ ] Manifest-check CI in the GitOps repository enforcing the contract above, required on the deploy
+      branch.
 - [ ] Feature flags default off; migrations additive; brand as configuration.
-- [ ] Queue work runs as a poller or on demand, not as a per-minute cron.
+- [ ] Queue work runs as a Deployment poller or on demand, not as a per-minute cron.
+- [ ] Workload key expiry dates recorded and rotation scheduled
+      ([secrets-and-identity.md](secrets-and-identity.md#workload-key-expiry-and-rotation)).
+- [ ] Image composition, if any, built in the image's repository; evidence in a private release
+      ledger, not git.
 - [ ] Upstream sync cadence agreed; generic fixes upstreamed.
 
 ## Related

@@ -1,0 +1,143 @@
+# Queue worker as a long-running Deployment poller (the recommended form).
+#
+# Goes to: tenants/<tenant>/workers/ in the Flux repository, applied by the `<tenant>-workers`
+# Kustomization (see tenant-kustomizations.yaml). One Deployment per worker kind or connector.
+#
+# Why a Deployment and not a CronWorkflow: see docs/30-processing/compute-placement.md (queue rule)
+# and examples/argo/cronworkflow-poller.example.yaml. A derived project deployment replaced
+# per-minute CronWorkflow pollers with Deployments of this shape (checked 2026-11-24): the image is
+# pulled once, idle polling launches no nodes, and the cold-pull and deadline failure class is gone.
+# Its running pollers still used image digests from before the --quiet-empty and --heartbeat-file
+# flags existed, so they had no liveness probe yet; this file shows the end state.
+#
+# Worker command. The public toolkit (csdr-cloud-spatial@f6cda09, checked 2026-11) does not ship a
+# queue worker. A derived toolkit added `csdr <kind> worker` with the flags used below:
+#   --poll-seconds N        loop forever: claim one item, process, report, sleep N seconds when idle
+#   --quiet-empty           log the first idle poll, then only every tenth (idle logs stay readable)
+#   --heartbeat-file PATH   touch PATH on every loop iteration, idle or busy
+# and SIGTERM handling: a sleeping worker exits 0 at once; a worker holding an item completes or
+# fails it, reports, then exits 0 without claiming another. If your worker lacks any of these,
+# add them before running it this way (without SIGTERM handling an interrupted item is only
+# recovered when its claim lease expires).
+#
+# Rate budget arithmetic. A derived app issued workload keys with a quota of 600 requests per hour
+# per key (checked 2026-11-24), i.e. at most one call every 6 seconds per key, claims, progress,
+# completions and failures included. Every idle poll is one request:
+#   one poller,    --poll-seconds 60:  3600 / 60      =  60 req/h idle
+#   three pollers sharing one key, 60: 3 x 60         = 180 req/h idle, 420 left for items
+#   three pollers sharing one key, 30: 3 x 120        = 360 req/h idle, 240 left for items
+#   one poller,    --poll-seconds 6:   3600 / 6       = 600 req/h idle, nothing left: refused
+# Keep the idle cost of all pollers that share a key at or below about a third of the quota. If you
+# need a shorter interval, issue one key per Deployment rather than shortening a shared key's
+# interval. A rollout that briefly runs two pods doubles the rate (see `strategy` below).
+#
+# Placeholders: <proj> platform code, <tenant> tenant code, <kind> worker kind (e.g. source,
+# analysis), <connector> connector name, <registry>, <worker-image>, <digest>, <app-host>,
+# <worker-key-secret>, <WORKER_KEY_ENV>. The namespace and the Secret are created by Terraform
+# (docs/10-components/infrastructure-terraform.md section 10.3); Flux never creates either.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: <tenant>-worker
+  namespace: <proj>-<tenant>-workers-ns
+  # No eks.amazonaws.com/role-arn annotation. The worker talks only to the app API with a scoped
+  # workload key and uploads artefacts through the API; it never touches object storage itself.
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: <tenant>-<kind>-worker-<connector>
+  namespace: <proj>-<tenant>-workers-ns
+  labels:
+    app.kubernetes.io/part-of: <tenant>-workers # lets a manifest check find every worker
+spec:
+  replicas: 1 # 0 = paused (replaces CronWorkflow `suspend`). Scale above 1 only if claims are atomic
+              # in the app AND the rate budget above allows it.
+  revisionHistoryLimit: 3
+  strategy:
+    type: Recreate # never two pollers on one key during a rollout: no doubled rate, no claim race
+  selector:
+    matchLabels:
+      app: <tenant>-<kind>-worker-<connector>
+  template:
+    metadata:
+      labels:
+        app: <tenant>-<kind>-worker-<connector>
+        app.kubernetes.io/part-of: <tenant>-workers
+      # No karpenter.sh/do-not-disrupt annotation: always-on pods carrying it block node drift
+      # replacement and consolidation for the node they sit on. SIGTERM handling makes eviction safe.
+    spec:
+      serviceAccountName: <tenant>-worker
+      automountServiceAccountToken: false # the worker never calls the Kubernetes API
+      # Must cover the longest single item plus its completion call: on SIGTERM the worker finishes
+      # (or fails) the item it holds before exiting. 300 s suited source imports whose longest child
+      # step had a 180 s timeout; an analysis worker needed 600 s.
+      terminationGracePeriodSeconds: 300
+      nodeSelector:
+        kubernetes.io/arch: amd64 # the toolkit image is built for linux/amd64
+      securityContext:
+        runAsNonRoot: true
+        # The toolkit image has no USER directive (it runs as root by default), so runAsNonRoot
+        # needs an explicit UID. The worker writes only to temporary directories under /tmp.
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          image: <registry>/<worker-image>@sha256:<digest> # pin by digest; never :latest
+          imagePullPolicy: IfNotPresent
+          command:
+            - csdr
+            - <kind> # e.g. source or analysis
+            - worker
+            - --poll-seconds
+            - "60" # see the budget arithmetic above
+            - --quiet-empty
+            - --heartbeat-file
+            - /tmp/heartbeat
+          env:
+            - name: CSDR_API_HOSTNAME
+              value: https://<app-host>
+            # Exactly one key, from a Secret, never a literal and never envFrom. It is a workload key
+            # issued for a service user and scoped to this worker's claim/report routes, not a
+            # person's CSDR_API_KEY. Use the variable name your worker reads.
+            - name: <WORKER_KEY_ENV>
+              valueFrom:
+                secretKeyRef:
+                  name: <worker-key-secret>
+                  key: <WORKER_KEY_ENV>
+            # No cloud identity: stop the AWS SDK from falling back to the node's instance role
+            # through the metadata service.
+            - name: AWS_EC2_METADATA_DISABLED
+              value: "true"
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+              ephemeral-storage: 1Gi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+              ephemeral-storage: 2Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          # Liveness only. No readiness probe (no Service routes to a worker) and no startup probe.
+          # The worker sets the heartbeat file's mtime to its planned wake-up time before each sleep,
+          # so the age goes negative while idle and the threshold only has to exceed the longest
+          # single item, not the poll interval or a server Retry-After. A hung worker stops touching
+          # the file and is restarted after about threshold + failureThreshold x periodSeconds.
+          livenessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - test $(( $(date +%s) - $(stat -c %Y /tmp/heartbeat) )) -lt 300
+            initialDelaySeconds: 60 # the file appears on the first loop iteration
+            periodSeconds: 60
+            failureThreshold: 3

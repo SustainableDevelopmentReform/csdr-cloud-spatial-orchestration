@@ -2,10 +2,12 @@
 
 **Purpose.** Generic manifests from which a Flux GitOps repository equivalent to the private
 reference one can be rebuilt: the cluster Kustomizations, the bootstrap sync objects, one web-app
-instance with a per-environment overlay, the Argo Workflows HelmRelease and a one-off database
-workflow.
-**Read this when** you are creating a Flux repository for a new deployment, or adding a web-app
-instance or environment to an existing one.
+instance with a per-environment overlay, the Argo Workflows HelmRelease, a one-off database
+workflow, and the tenant pattern (own Kustomization chain, digest-named migrate Job, Deployment
+queue pollers).
+**Read this when** you are creating a Flux repository for a new deployment, adding a web-app
+instance or environment to an existing one, or adding a tenant (derived project) with queue
+workers to a shared cluster.
 
 The specification these files implement is
 [cluster-flux-argo.md](../../docs/10-components/cluster-flux-argo.md). The `WorkflowTemplate`s are
@@ -22,6 +24,9 @@ in [../argo/](../argo/README.md).
 | [app-instance-overlay/](app-instance-overlay/) | `apps/<env>/<instance>/` | Replicas, image digest, hostnames, `DATABASE_NAME`, access and origin settings. |
 | [argo-helmrelease.example.yaml](argo-helmrelease.example.yaml) | `apps/base/argo/` (+ `apps/<env>/argo/` patch) | Argo Workflows chart with `valuesFrom: argo-values`, single namespace, Terraform-created workflow SA, Postgres persistence with `archive: true`, server ingress, SSO. |
 | [once/create-app-db.workflow.yaml](once/create-app-db.workflow.yaml) | `workflows/<env>/once/` (not applied by Flux) | Creates a database and owner role from Secrets. No secret in git. |
+| [tenant-kustomizations.yaml](tenant-kustomizations.yaml) | `clusters/<env>/<tenant>.yaml` | The tenant chain `<tenant>-app-migrate` -> `<tenant>-app` -> `<tenant>-workers` (dependsOn plus `wait: true`), and how to hand over ownership from a shared Kustomization without the two fighting. |
+| [app-migrate-job.yaml](app-migrate-job.yaml) | `tenants/<tenant>/app/migrate/` | Migrate Job named with the image digest, so a release is one pull request that changes the Deployment and the Job together; notes on the release script. |
+| [worker-deployment.yaml](worker-deployment.yaml) | `tenants/<tenant>/workers/` | **Recommended queue worker**: long-running Deployment poller, no IRSA, workload key from a Secret, `Recreate`, SIGTERM grace period, heartbeat liveness probe, quiet idle logging, and the request-budget arithmetic for `--poll-seconds`. Replaces per-minute `CronWorkflow` pollers. |
 
 ## Placeholders
 
@@ -35,6 +40,10 @@ in [../argo/](../argo/README.md).
 | `<instance>` | Short name of one app instance, e.g. `<proj>-<env>`. Prefix of its namespace, Deployment, Services, ServiceAccount and Secret. |
 | `<instance-db-name>` | Database name for the instance on the shared Postgres server. |
 | `<registry>`, `<pinned-tag>`, `<digest>` | Image registry path, immutable tag, image digest. |
+| `<tenant>` | Short code of a derived project (tenant) on the shared cluster. `<proj>` is then the platform's code, so tenant namespaces read `<proj>-<tenant>-...`. |
+| `<digest12>` | First 12 hex characters of `<digest>` (migrate Job name suffix). |
+| `<kind>`, `<connector>` | Worker kind (e.g. `source`, `analysis`) and connector name, in `worker-deployment.yaml`. |
+| `<WORKER_KEY_ENV>`, `<worker-key-secret>` | The environment variable your worker reads its workload key from, and the Terraform-created Secret holding it. |
 
 ## Check before committing
 
@@ -44,7 +53,13 @@ The overlay renders offline (verified with `kubectl kustomize` after substitutin
 kubectl kustomize apps/<env>/<instance>
 kubectl kustomize apps/<env> > /dev/null
 kubectl kustomize workflows/<env> > /dev/null
+kubectl kustomize tenants/<tenant>/app/<env> > /dev/null
+kubectl kustomize tenants/<tenant>/app/migrate > /dev/null
+kubectl kustomize tenants/<tenant>/workers > /dev/null
 ```
+
+The tenant files assume a manifest check in CI; its rules are listed in
+[new-project-deployment.md](../../docs/20-deployment/new-project-deployment.md#flux-manifest-check-contract).
 
 ## Related
 

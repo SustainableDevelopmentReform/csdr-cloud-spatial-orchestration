@@ -5,6 +5,8 @@ assumptions that are about to change.
 **Read this when** you are deciding whether to extend something or wait for the planned version.
 
 Checked 2026-11 against `csdr-cloud-spatial@f6cda09` and `csdr-cloud-spatial-app@580f2c2` (v0.3.3).
+Infrastructure and GitOps statements marked "checked 2026-11-24" were re-checked read-only against
+the private repositories and the cluster after a derived project's deployment uplift.
 
 ## Processing toolkit
 
@@ -48,12 +50,20 @@ run. See [publishing-workflows-with-provenance.md](../30-processing/publishing-w
 certificates, SES and Cognito, and layers a production instance and project instances onto the
 same cluster. Applied manually from operator machines.
 
-**Limits today.** Monolithic services state; the README lags the layout; static keys for the Argo
-artifact bucket and SMTP; per-object-version IAM grants that caused heavy pull-request churn; an
+**Limits today.** Monolithic services state; static keys for the Argo artifact bucket and SMTP; an
 idle legacy AWS Batch stack. See [infrastructure-terraform.md](../10-components/infrastructure-terraform.md).
 
-**Planned.** A tenant module so a project deployment is one map entry; a private overlay repo
-consuming public modules; automated plan and apply with per-stack scoping.
+**Resolved (checked 2026-11-24).** Karpenter nodes now get the configured root disk (the block
+device mapping named the wrong root device; new nodes report about 110 GB allocatable ephemeral
+storage instead of about 16 GB). The derived project's resources moved into a `modules/tenant`
+instance driven by a `tenants` map, as an in-state refactor with `moved` blocks and no resource
+changes from the moves. Its CI roles use a generic `github_oidc_role` module with exact subjects
+and prefix grants instead of per-object-version IAM pins. ECR repositories have lifecycle policies
+whose first rule protects release tags. The README was rewritten.
+
+**Planned.** Splitting the tenant into its own state; a private overlay repo consuming public
+modules; automated plan and apply with per-stack scoping. See
+[infrastructure-terraform.md section 10.3](../10-components/infrastructure-terraform.md#103-recommended-design).
 
 ## GitOps (Flux, private)
 
@@ -61,12 +71,20 @@ consuming public modules; automated plan and apply with per-stack scoping.
 Workflows runs 45 public `WorkflowTemplate`s (datasets, geometries, product wrappers, product
 engines). Monitoring with Prometheus, Loki, Grafana.
 
-**Limits today.** Event-driven triggers are scaffolding; all real runs are manual or cron.
-Per-minute polling cron workflows from a derived project produced thousands of empty pods a day.
-Product fan-out is one pod per boundary per year, most doing under 30 seconds of work. Workflow
-archive is not enabled. Some objects on the cluster are not in git. See
+**Limits today.** Event-driven triggers are scaffolding; all real runs are manual, cron or a
+long-running queue poller. Product fan-out is one pod per boundary per year, most doing under 30
+seconds of work. Public templates default to `:latest`. See
 [cluster-flux-argo.md](../10-components/cluster-flux-argo.md) and
 [compute-placement.md](../30-processing/compute-placement.md).
+
+**Resolved (checked 2026-11-24).** The derived project's per-minute polling `CronWorkflow`s, which
+produced thousands of empty pods a day, were replaced by long-running Deployment pollers in a tenant
+namespace ([worker-deployment.yaml](../../examples/flux/worker-deployment.yaml)); one queue still
+waits on a worker change and runs every 5 minutes meanwhile. The tenant has its own Flux
+Kustomization chain (migrate Job, app, workers) and a hardened app Deployment (2 replicas, surge 1
+and unavailable 0, probes, PodDisruptionBudget, preferred anti-affinity). The Argo workflow archive
+is on, a Flux `Alert` sends reconciliation errors, and the cluster-only templates and stale sources
+were deleted.
 
 **Planned.** Compact generic ingestion template; batched product fan-out; publishing the workflow
 template beside the provenance so templates are public without the Flux repo being public.
@@ -74,7 +92,10 @@ template beside the provenance so templates are public without the Flux repo bei
 ## This guide
 
 **Status.** First complete version. Everything is checked against the repositories and the live
-reference deployment at the date above.
+reference deployment at the date above. Updated 2026-11-24 with the lessons of a derived project's
+deployment uplift: worker Deployments, tenant Kustomizations, digest-named migrate Jobs, the Flux
+manifest-check contract, the Terraform in-state tenant refactor, OIDC role shape, ECR lifecycle
+rules and workload-key expiry.
 
 **Keep current.** When a limit above is removed, update the component document, this page, and
 `AGENTS.md` in the same pull request.

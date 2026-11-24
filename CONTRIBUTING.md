@@ -34,6 +34,7 @@ public. Everything in it must be safe to publish.
 |---|---|
 | `<org>` | GitHub organisation that owns the repositories |
 | `<proj>` | short project or tenant code, e.g. `acme` |
+| `<tenant>` | short code of a derived project on a shared platform, where `<proj>` is the platform's code (names read `<proj>-<tenant>-...`) |
 | `<env>` | environment name, e.g. `dev`, `prod` |
 | `<region>` | AWS region |
 | `<account-id>` | AWS account ID |

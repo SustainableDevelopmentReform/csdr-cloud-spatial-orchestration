@@ -24,8 +24,12 @@ shared Terraform and Flux repositories.
 7. Configure the project buckets' CORS and public prefix for the project origin only. Never write
    project data to the shared public bucket.
 8. Add workflow templates for the project under project-named files. For queue work, deploy a
-   long-running poller, not a cron (see
-   [../30-processing/compute-placement.md](../30-processing/compute-placement.md)).
+   long-running Deployment poller under `<tenant>-workers`, not a cron (see
+   [worker-deployment.yaml](../../examples/flux/worker-deployment.yaml) and
+   [../30-processing/compute-placement.md](../30-processing/compute-placement.md)). The app overlay
+   from step 5 and its digest-named migrate Job belong in the same tenant chain,
+   `<tenant>-app-migrate` -> `<tenant>-app` -> `<tenant>-workers`
+   ([tenant-kustomizations.yaml](../../examples/flux/tenant-kustomizations.yaml)).
 9. Add the manifest-check CI job to the Flux repository if it does not cover the new overlay.
 10. Run the first workflow, register a run, set main, refresh summary, verify in the console.
 11. Report: repositories created, identities created (names only), pull requests opened and applied,

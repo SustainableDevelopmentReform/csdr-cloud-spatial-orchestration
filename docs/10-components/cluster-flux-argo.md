@@ -8,7 +8,8 @@ toolkit. The level of detail is enough to rebuild an equivalent repository.
 cluster, debug a reconciliation, or operate the reference deployment.
 
 Facts about the reference deployment were checked in 2026-11 against the private Flux repository
-and the running cluster (read-only). Inferences are marked as such. What *should* run on the
+and the running cluster (read-only); statements marked "checked 2026-11-24" were re-checked after a
+derived project's deployment uplift. Inferences are marked as such. What *should* run on the
 cluster at all is decided in [compute-placement.md](../30-processing/compute-placement.md); this
 document covers how things that belong there are declared.
 
@@ -61,6 +62,7 @@ clusters/<env>/{flux-system/, infrastructure.yaml, apps.yaml, workflows.yaml}
 infrastructure/{controllers/, configs/}
 apps/{base,<env>}/{argo/, <app-instance>/, monitoring/}
 workflows/{base,<env>}/{templates/, cron/, once/}
+tenants/<tenant>/{app/{base,<env>,migrate}/, workers/}     # one per derived project
 ```
 
 The reference has one environment directory (`dev`) for one cluster. "Production" is a second
@@ -95,6 +97,12 @@ flowchart LR
 | `infra-configs` | `./infrastructure/configs` | 1h | 1m | `infra-controllers` | true | true | 5m |
 | `apps` | `./apps/<env>` | 10m | - | `infra-configs` | true | true | 5m |
 | `workflows` | `./workflows/<env>` | 10m | - | `infra-configs` | true | true | 5m |
+| `<tenant>-app-migrate` | `./tenants/<tenant>/app/migrate` | 10m | - | `infra-configs` | true | true | 10m |
+| `<tenant>-app` | `./tenants/<tenant>/app/<env>` | 10m | - | `<tenant>-app-migrate` | true | true | 5m |
+| `<tenant>-workers` | `./tenants/<tenant>/workers` | 10m | - | `<tenant>-app` | true | true | 5m |
+
+The three tenant rows are one chain per derived project (checked 2026-11-24); generic manifest:
+[tenant-kustomizations.yaml](../../examples/flux/tenant-kustomizations.yaml).
 
 The `GitRepository` polls every minute, so a merged change normally lands within a minute for the
 root, and within the child's interval otherwise. Use `flux reconcile` to apply sooner.
@@ -111,9 +119,12 @@ Notes for a rebuild:
   `helm.toolkit.fluxcd.io/v2beta1` next to `v2`). Use the current stable versions everywhere:
   `source.toolkit.fluxcd.io/v1`, `kustomize.toolkit.fluxcd.io/v1`, `helm.toolkit.fluxcd.io/v2`,
   `notification.toolkit.fluxcd.io/v1beta3`.
-- `apps/<env>/` has no `kustomization.yaml` in the reference, so Flux generates one that includes
-  every subdirectory. A new directory deploys without any other file changing. Write an explicit
-  `apps/<env>/kustomization.yaml` so additions are visible in review.
+- `apps/<env>/` had no `kustomization.yaml` in the reference, so Flux generated one that included
+  every subdirectory and a new directory deployed without any other file changing. Write an explicit
+  `apps/<env>/kustomization.yaml` so additions are visible in review. The reference now has one
+  (checked 2026-11-24); adding it changed nothing on the cluster because it listed exactly the
+  directories already deployed. Verify that by comparing the Kustomization's inventory with the
+  render before merging.
 - `workflows/<env>/kustomization.yaml` lists `templates` and `cron` explicitly. `once/` is never
   listed.
 
@@ -131,7 +142,8 @@ your kubeconfig points at the cluster.
 2. Write the branch name and the bootstrap command in the Flux repository's `README.md`, and keep
    it current. In the reference deployment the README said `main` while the cluster tracked a
    different branch, and `main` was still at its initial commit: anyone following the README would
-   have merged to a branch that never deploys.
+   have merged to a branch that never deploys. The README now names the deploy branch and the
+   bootstrap command (checked 2026-11-24).
 3. Bootstrap with a GitHub token that can add deploy keys to the repository:
 
    ```sh
@@ -160,9 +172,9 @@ To change the branch later, re-run bootstrap with the new `--branch`; do not han
 | Component | How | Reference (2026-11) | Rebuild guidance |
 |---|---|---|---|
 | cert-manager | Namespace, `HelmRepository` (`https://charts.jetstack.io`), `HelmRelease` | Chart `1.19.x` (v1.19.6 running), CRDs installed by the chart, install remediation 3 retries | Pin the minor (`1.19.x`). Upgrade **one minor at a time**: back up first (`kubectl get --all-namespaces -o json issuer,clusterissuer,cert > backup.json`), read the upgrade notes for that minor, then test by creating a staging Certificate through an Ingress. Newer charts replace `installCRDs: true` with `crds.enabled: true`. |
-| ingress-nginx | Namespace, `HelmRepository` (`https://kubernetes.github.io/ingress-nginx`), `HelmRelease` | Service type `LoadBalancer`; chart version unpinned (`"*"`, 4.15.1 running) | Pin the chart version and upgrade deliberately. Keep snippet annotations disabled (the chart default) unless you need them: they let anyone who can create an Ingress inject NGINX configuration. The upstream ingress-nginx project announced its retirement (best-effort maintenance ending March 2026); for a new build, evaluate a maintained ingress or Gateway API controller and check upstream status first. |
+| ingress-nginx | Namespace, `HelmRepository` (`https://kubernetes.github.io/ingress-nginx`), `HelmRelease` | Service type `LoadBalancer`; chart was unpinned (`"*"`), now pinned to the installed `4.15.1` (checked 2026-11-24) | Pin the chart version and upgrade deliberately. Keep snippet annotations disabled (the chart default) unless you need them: they let anyone who can create an Ingress inject NGINX configuration. The upstream ingress-nginx project announced its retirement (best-effort maintenance ending March 2026); for a new build, evaluate a maintained ingress or Gateway API controller and check upstream status first. |
 | db-proxy | `Deployment pg-proxy` in namespace `db`, image `tecnativa/tcp-proxy`, 1 replica | Listens on `:5432`, forwards to `db-endpoint.db.svc.cluster.local:5432` with 1-day timeouts | This is a **plain TCP relay** for operators (`kubectl port-forward -n db deploy/pg-proxy 5432:5432`), so the database needs no public endpoint. It does **no connection pooling**; workloads connect to `db-endpoint` directly. If you need pooling, add PgBouncer or RDS Proxy as a separate decision. |
-| Flux notifications | `Provider` (type `slack`) in `flux-system`, webhook URL from Secret `slack-webhook` | Provider only. **No `Alert`**, so nothing is ever sent. | Add an `Alert` (below). |
+| Flux notifications | `Provider` (type `slack`) in `flux-system`, webhook URL from Secret `slack-webhook` | Provider plus the `Alert` below (checked 2026-11-24). Until then there was no `Alert`, so nothing was ever sent. | Add an `Alert` (below). Delete stale sources first: the new `Alert` reports every `Ready=False` object, including forgotten test `GitRepository`s. |
 
 Minimum useful `Alert`:
 
@@ -237,9 +249,9 @@ v3.7.4. Generic version: [argo-helmrelease.example.yaml](../../examples/flux/arg
 | `valuesFrom: Secret argo-values (key values.yaml)` | Terraform-rendered SSO and artifact-repository values | Keeps issuer URLs, client ids and bucket names out of git. |
 | `server.extraArgs: [--auth-mode=sso]` | SSO through the cluster's OIDC provider | |
 | `server.ingress` | nginx, `cert-manager.io/cluster-issuer: letsencrypt-production`, external-dns hostname, TLS Secret `argo-ingress` | |
-| `server.logging.level` | `info` | The reference left `debug` and glog level 9 on after troubleshooting. |
+| `server.logging.level` | `info` (and glog level `0`) | The reference left `debug` and glog level 9 on after troubleshooting; reset to `info` and `0` (checked 2026-11-24). |
 | `controller.persistence.postgresql` | Database `argo` on the shared Postgres via `db-endpoint`, credentials from Secret `argo` (keys `username`, `password`), `ssl: true`, `sslMode: require` | |
-| `controller.persistence.archive` | **Set `true`** (the reference does not) | Without it, a completed Workflow disappears when its `ttlStrategy` fires (300 s in the reference templates) and the only history is the S3 log archive. Add `archiveTTL` to bound growth. |
+| `controller.persistence.archive` | **Set `true`**, with `archiveTTL` (the reference now sets `true` and `180d`, checked 2026-11-24) | Without it, a completed Workflow disappears when its `ttlStrategy` fires (300 s in the reference templates) and the only history is the S3 log archive. `archiveTTL` bounds growth. The chart copies `controller.persistence` into the controller ConfigMap's `persistence` block verbatim; confirm with `kubectl -n argo get cm <release>-workflow-controller-configmap -o jsonpath='{.data.config}'`. |
 
 ### SSO RBAC
 
@@ -342,11 +354,12 @@ replica), with:
 - ServiceAccount `events-serviceaccount` and Role `workflow-creator` (create/get/list/watch on
   `workflows` and `workflowtemplates`) for Sensors that submit workflows.
 
-**Honest status (checked 2026-11).** In the reference deployment the event-driven path is
-scaffolding. GitHub-push and SNS (S3 upload notification) EventSources and Sensors exist in the
-repository but are commented out of the kustomization. A generic webhook EventSource and Sensor are
-deployed, but the Sensor submits a placeholder template that does not exist on the cluster, and the
-web app does not call the webhook. **Every real processing run was started by hand (Argo UI or
+**Honest status (checked 2026-11, updated 2026-11-24).** In the reference deployment the
+event-driven path is scaffolding. GitHub-push, SNS (S3 upload notification) and generic webhook
+EventSources and Sensors exist in the repository but are commented out of the kustomization. The
+webhook pair used to be deployed, but its Sensor submitted a placeholder template that did not
+exist and the web app never called the webhook, so it was removed from the cluster (checked
+2026-11-24). The EventBus remains with no clients. **Every real processing run was started by hand (Argo UI or
 `argo submit`) or by a `CronWorkflow`.** Do not describe the system as event-driven. If you want the
 app to start processing, have it submit a Workflow from a `WorkflowTemplate` through the Argo Server
 API or a working webhook Sensor when work is enqueued; see
@@ -438,6 +451,8 @@ side is described in [infrastructure-terraform.md](infrastructure-terraform.md) 
 | `<instance>-web-app-ns` | Namespace | - | Web-app overlay |
 | `<instance>-web-app-ns/<instance>-web-app-secret` | Secret | `db_username`, `db_password`, `better_auth_secret`, `smtp_user_name`, `smtp_password`, `docs_bucket`, `docs_bucket_region` | Web-app Deployment |
 | `<instance>-web-app-ns/<instance>-web-app-sa` | ServiceAccount | IRSA role: report (docs) bucket | Web-app Deployment |
+| `<proj>-<tenant>-workers-ns` | Namespace | - | `<tenant>-workers` Kustomization (tenant queue pollers) |
+| `<proj>-<tenant>-workers-ns/<worker-key-secret>` | Secret | the workload key (one key per Secret), copied from Secrets Manager with a precondition on hostname and organisation | Worker Deployments (`secretKeyRef`) |
 | `monitoring/grafana-config` | Secret | Grafana admin and OIDC values | kube-prometheus-stack patch (`valuesFrom`) |
 | `monitoring/loki` | ServiceAccount | IRSA role: Loki chunk and ruler buckets | Loki HelmRelease |
 | `db/db-endpoint` | Service (ExternalName) | the RDS endpoint | db-proxy, web apps, Argo persistence, DB workflows |
@@ -447,28 +462,50 @@ side is described in [infrastructure-terraform.md](infrastructure-terraform.md) 
 ## Multi-tenant lessons
 
 From a derived project deployment that added a private web-app instance and several queue workers
-to the shared repository and cluster (checked 2026-11):
+to the shared repository and cluster (checked 2026-11; items 1, 3, 5, 6 and 7 re-checked
+2026-11-24 after that deployment adopted the fixes):
 
 1. **Separate Flux objects per tenant.** The tenant overlay shared the `apps` Kustomization with the
    production instance, so a broken tenant manifest blocked `wait: true` health for the public apps
    and `prune` coupled their lifecycles. Give each tenant its own `Kustomization` with its own
    `dependsOn`, and ideally its own `GitRepository` pointing at a tenant-owned private repository.
+   The derived project now runs the chain `<tenant>-app-migrate` -> `<tenant>-app` ->
+   `<tenant>-workers` from `tenants/<tenant>/` in the shared repository (checked 2026-11-24); see
+   [tenant-kustomizations.yaml](../../examples/flux/tenant-kustomizations.yaml).
 2. **A workflow namespace per tenant.** The tenant's templates, ServiceAccounts and Secrets sat in
    the shared `argo` namespace next to the ServiceAccount with write access to the public data
    bucket, under the same SSO roles. Run tenant workflows in their own namespace (Argo
    `managedNamespace`, or a cluster-scoped controller with per-namespace RBAC).
 3. **Do not make the scheduler the queue.** Per-minute `CronWorkflow`s that each start a pod to ask
-   the app for work produced about 1,900 pods a day, almost all no-ops. See
-   [compute-placement.md](../30-processing/compute-placement.md) and
-   [cronworkflow-poller.example.yaml](../../examples/argo/cronworkflow-poller.example.yaml).
+   the app for work produced about 1,900 pods a day, almost all no-ops. The derived project replaced
+   them with long-running Deployment pollers in a tenant namespace (`csdr <kind> worker
+   --poll-seconds 60`, no IRSA, workload key from a Secret; checked 2026-11-24). Its toolkit has
+   since gained SIGTERM-safe shutdown, a heartbeat file for a liveness probe and quiet idle logging;
+   the running pollers adopt them with their next image digest. See [worker-deployment.yaml](../../examples/flux/worker-deployment.yaml)
+   and [compute-placement.md](../30-processing/compute-placement.md).
 4. **Override inherited defaults on purpose.** The controller-wide `archiveLogs: true` applies to
    every tenant unless overridden (see [Logs and the artifact repository](#logs-and-the-artifact-repository)).
 5. **Scope CI manifest checks.** Rendering every overlay with `kubectl kustomize` on each pull
    request is cheap and caught real problems. A check that covers only one tenant, on a branch
-   without protection, is advisory. Run it for the whole repository and make it required.
+   without protection, is advisory. Run it for the whole repository and make it required. A check
+   that encodes the current shape can also lock in an anti-pattern: the derived project's first
+   check *required* its per-minute pollers. Write the contract from the target design; the rules
+   are listed in [new-project-deployment.md](../20-deployment/new-project-deployment.md#flux-manifest-check-contract).
 6. **Promotion churn.** Promoting by editing an image digest by hand produced dozens of one-line
    commits to one file in a week. Batch promotions into one release pull request, or use Flux image
-   automation with a policy.
+   automation with a policy. The derived project now names its migrate Job after the image digest
+   and rewrites the Deployment and the Job with one release script, so a release is one pull request
+   (checked 2026-11-24); see [app-migrate-job.yaml](../../examples/flux/app-migrate-job.yaml).
+7. **Ownership handover: render byte-identical objects from both Kustomizations.** When objects move
+   from a shared Kustomization to a tenant one, there is a window in which both apply them. Both
+   use the same server-side-apply field manager (`kustomize-controller`), so if the two renders
+   differ, each reconcile overwrites the other's fields (replicas, probes, rollout strategy) and
+   the Deployment rolls every interval. Make the old path render the new overlay (for example its
+   `kustomization.yaml` points at `../../../tenants/<tenant>/app/<env>`), annotate the moving
+   objects `kustomize.toolkit.fluxcd.io/prune: disabled` so the old Kustomization cannot delete
+   them when it lets go, reconcile the new Kustomization last, confirm the objects carry the new
+   owner label, and only then remove the old path in a second pull request. Keep object names
+   unchanged so the move is a handover, not a delete and recreate (checked 2026-11-24).
 
 ## Operations runbook
 
@@ -531,47 +568,66 @@ kubectl -n argo get workflowtemplates,cronworkflows -l '!kustomize.toolkit.fluxc
 
 ## Known issues in the reference deployment (checked 2026-11)
 
-Generic list. Fix these in a rebuild rather than copying them.
+Generic list. Fix these in a rebuild rather than copying them. Items marked **Resolved** were fixed
+in the reference deployment and re-checked read-only against the cluster on 2026-11-24; they stay
+here, with the lesson, so a rebuild does not repeat them.
 
-1. Known issue: the ingress-nginx chart version is unpinned (`"*"`), so any upstream release is
-   installed on the next reconcile.
-2. Known issue: two stale `GitRepository` objects point at deleted test branches and have been
-   `Ready=False` for about a year. Delete test sources when the test ends.
-3. Known issue: cluster-only `WorkflowTemplate`s. Six templates left over from renames exist on the
-   cluster but not in git. They were applied by hand, so Flux `prune` never removes them, and they
-   still appear in the Argo UI. Use the label query above and delete strays.
-4. Known issue: the Argo server runs with `debug` logging and glog level 9, left on after
-   troubleshooting.
-5. Known issue: a Flux Slack `Provider` exists but no `Alert`, so failed reconciliations notify
-   nobody.
+1. **Resolved (checked 2026-11-24).** The ingress-nginx chart version was unpinned (`"*"`), so any
+   upstream release was installed on the next reconcile. It is now pinned to the installed version;
+   pin to what is running first, then upgrade deliberately.
+2. **Resolved (checked 2026-11-24).** Two stale `GitRepository` objects pointed at deleted test
+   branches and had been `Ready=False` for about a year. They are deleted. Delete test sources when
+   the test ends, and before adding an `Alert`, which would report them.
+3. **Resolved (checked 2026-11-24).** Cluster-only `WorkflowTemplate`s: templates left over from
+   renames existed on the cluster but not in git. They had been applied by hand, so Flux `prune`
+   never removed them, and they still appeared in the Argo UI. They are deleted, and the label query
+   in the [Operations runbook](#operations-runbook) now returns nothing. Rule: if it is not in git,
+   delete it.
+4. **Resolved (checked 2026-11-24).** The Argo server ran with `debug` logging and glog level 9,
+   left on after troubleshooting. Now `info` and `0`.
+5. **Resolved (checked 2026-11-24).** A Flux Slack `Provider` existed but no `Alert`, so failed
+   reconciliations notified nobody. An `Alert` at error severity now covers every `GitRepository`
+   and `Kustomization` and the `HelmRelease`s in the platform namespaces (shape above).
 6. Known issue: the default `gp3` StorageClass uses the legacy in-tree provisioner name
    `kubernetes.io/aws-ebs` although the EBS CSI driver is installed.
-7. Known issue: the web-app base and every `WorkflowTemplate` default to image tag `latest` with
-   `imagePullPolicy: Always`. Runs are not reproducible from the template alone, and every
-   workflow pod pulls a ~0.85 GB image.
-8. Known issue: no workflow archive (`persistence.archive` unset) while templates delete Workflow
-   objects 300 s after completion.
-9. Known issue: Karpenter nodes report a ~19 GiB root disk (about 16.6 GB allocatable ephemeral
-   storage) although the EC2NodeClass maps a 120 GiB gp3 volume to `/dev/xvda`. **Inference, to
-   verify in Terraform:** the node AMI is an Ubuntu EKS image whose root device is `/dev/sda1`, so
-   the mapping never applies (the EC2NodeClass also declares `amiFamily: AL2`, which does not match
-   that AMI). The small disk explains the DiskPressure and ephemeral-storage evictions seen in both
-   product runs and short-lived worker pods.
+7. Known issue: the web-app base and every public `WorkflowTemplate` default to image tag `latest`
+   with `imagePullPolicy: Always`. Runs are not reproducible from the template alone, and every
+   workflow pod pulls a ~0.85 GB image. (The derived project's tenant manifests pin by digest and a
+   manifest check refuses `:latest` there; the public templates are unchanged, checked 2026-11-24.)
+8. **Resolved (checked 2026-11-24).** No workflow archive (`persistence.archive` unset) while
+   templates delete Workflow objects 300 s after completion. The archive is now on with an
+   `archiveTTL`.
+9. **Resolved (checked 2026-11-24).** Karpenter nodes reported a ~19 GiB root disk (about 16.6 GB
+   allocatable ephemeral storage) although the EC2NodeClass mapped a 120 GiB gp3 volume to
+   `/dev/xvda`. Confirmed cause: the node AMI's root device is `/dev/sda1`, so the mapping never
+   applied to the root volume. Mapping `/dev/sda1` with `rootVolume: true` gives new nodes about
+   110 GB allocatable ephemeral storage; existing nodes keep the small disk until Karpenter drift
+   replaces them. The small disk explained the DiskPressure and ephemeral-storage evictions seen in
+   both product runs and short-lived worker pods. See
+   [infrastructure-terraform.md section 9](infrastructure-terraform.md#9-design-weaknesses-to-fix-in-a-rebuild).
 10. Known issue: `process-geometry` is over-fragmented: about 135,000 pods across the public product
     runs, with most doing under 30 s of work. See
     [workflow-templates.md](../30-processing/workflow-templates.md#recommended-improvements-for-a-rebuild).
-11. Known issue: the Flux repository README names a different deploy branch from the one the
-    cluster tracks.
-12. Known issue: `apps/<env>/` has no `kustomization.yaml`, so every subdirectory deploys
-    implicitly.
-13. Known issue: the only deployed Argo Events Sensor submits a template that does not exist, and the
-    EventBus uses legacy NATS Streaming.
-14. Known issue: mixed Flux API versions (`v1beta2`/`v2beta1` next to `v1`/`v2`).
+11. **Resolved (checked 2026-11-24).** The Flux repository README named a different deploy branch
+    from the one the cluster tracks. It now names the tracked branch and the bootstrap command.
+12. **Resolved (checked 2026-11-24).** `apps/<env>/` had no `kustomization.yaml`, so every
+    subdirectory deployed implicitly. It now lists its directories explicitly.
+13. Partly resolved: the deployed Argo Events Sensor that submitted a non-existent template has been
+    removed with its webhook EventSource (checked 2026-11-24). Known issue: the EventBus remains, with
+    no clients, on legacy NATS Streaming; remove it or move to JetStream if you need events.
+14. Known issue: mixed Flux API versions (`v1beta2`/`v2beta1` next to `v1`/`v2`). The notification
+    objects now use `v1beta3` (checked 2026-11-24); other objects are unchanged.
 15. Known issue: Loki values set `singleBinary.replicas: 0` while a Loki pod runs, and an unrelated
     example dashboard from a template is still deployed.
 16. Known issue (outside this repository): the GPU NodePool lists an instance type that does not
     exist (`g4.2xlarge`; `g4dn.2xlarge` was probably intended). No processing template requests
     GPUs.
+17. **Resolved (checked 2026-11-24).** A derived project's queue workers ran as per-minute
+    `CronWorkflow`s in the shared `argo` namespace (about 1,900 pods a day, mostly no-ops, failing on
+    cold image pulls and disk evictions). Its source-import queues now run as long-running Deployment
+    pollers in a tenant namespace, and their `CronWorkflow`s are suspended pending deletion. One
+    remaining queue, whose worker still needs a Deployment execution mode, runs at a 5-minute interim
+    schedule. See [Multi-tenant lessons](#multi-tenant-lessons) item 3.
 
 ## Related
 
