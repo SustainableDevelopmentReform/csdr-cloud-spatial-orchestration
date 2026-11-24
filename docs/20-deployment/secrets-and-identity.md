@@ -39,7 +39,7 @@ repository, or reviewing a change that touches credentials.
 | `BETTER_AUTH_SECRET` | Same secret | Terraform | Session signing | Rotating logs everyone out |
 | SMTP credentials | Same secret | Terraform (`email` module, SES) | Auth emails | Rotate IAM access key |
 | Catalogue API key for workflows (Secrets Manager `<proj>/<env>/argo/csdr-api`, Kubernetes Secret `argo/csdr-api`) | Secrets Manager, copied to the `argo` namespace | A human creates the key in the console, stores it in Secrets Manager before apply | Provenance steps posting runs and outputs | Create new key, update secret, re-apply, delete old key |
-| Workload keys for queue workers | Secrets Manager, copied to the worker's namespace | A workspace admin issues it for a service user | Claiming and completing queued items via the API | Same as above; revoke on compromise |
+| Workload keys for queue workers | Secrets Manager, copied to the worker's namespace | A workspace admin issues it for a service user | Claiming and completing queued items via the API | **Expires** (a derived app defaults to 30 days, maximum 90; checked 2026-11-24). See [Workload key expiry and rotation](#workload-key-expiry-and-rotation); revoke on compromise |
 | Argo and Grafana SSO | Cognito user pool, clients and groups | Terraform (`auth`, `argo`, `monitoring` modules) | Operator login to Argo UI and Grafana | Cognito |
 | Argo artifact bucket credentials | `argo-artifact-read-write` secret | Terraform (`argo` module) | Controller log archiving | Static key today; recommend replacing with IRSA |
 | Slack webhook | Secrets Manager `<proj>/<env>/flux/slack-webhook`, Kubernetes Secret `flux-system/slack-webhook` | Pre-created in Secrets Manager | Flux notifications | Rotate in Slack |
@@ -70,7 +70,11 @@ upstream app and a good first contribution.
 1. Sign in as a user who is `org_admin` or `super_admin` of the organisation that owns the
    datasets, geometries and products the workflows will register against.
 2. Enable two-factor authentication on that user.
-3. Open `/console/me/api-keys`, create a key with no expiry (or a long one you will track).
+3. Open `/console/me/api-keys` and create a key with no expiry (or a long one you will track):
+   **clear the expiry field** before saving. The public app's form leaves expiry empty by default
+   (checked 2026-11, `csdr-cloud-spatial-app@580f2c2`), but a fork may pre-fill it: one derived
+   app's form asks for days and defaults to 30 (checked 2026-11-24), so accepting the default
+   silently gives the workflows' key a 30-day life.
 4. If the user belongs to several organisations, note the organisation ID; workers must send
    `x-sdf-active-organization-id` or the server falls back to the persisted or first membership.
 5. Store the key and the API hostname in the secret the workflows read. In the rebuild layout
@@ -83,9 +87,38 @@ upstream app and a good first contribution.
 For unattended workers, do the same from a dedicated service user, one per worker type, so a
 compromised worker key can be revoked without touching people's access.
 
+## Workload key expiry and rotation
+
+A derived app issues workload keys (keys scoped to one organisation and to the worker claim and
+report routes, with no user session) only to an organisation admin with 2FA, with a default expiry
+of 30 days and a maximum of 90, and a quota of 600 requests per hour per key (checked 2026-11-24).
+Unlike the catalogue key, a workload key **will** expire. Record the expiry next to the key (for
+example an `expiresAt` field in the Secrets Manager JSON) and schedule the rotation.
+
+Rotate before expiry, without a gap:
+
+1. Issue a new key for the same service user and organisation in the console. Keep the old one.
+2. Update the value in the Secrets Manager secret the worker namespace is seeded from. Keep the
+   secret name and JSON keys unchanged; they are the contract.
+3. Copy it into the cluster with a targeted Terraform apply of the tenant (plan first and confirm
+   only the worker Secret changes):
+   `terraform plan -target='module.tenant["<tenant>"]' -out=rotate.tfplan`, then
+   `terraform apply rotate.tfplan`.
+4. Restart the pollers. Environment variables from `secretKeyRef` are read only when a container
+   starts:
+   `kubectl -n <proj>-<tenant>-workers-ns rollout restart deploy -l app.kubernetes.io/part-of=<tenant>-workers`.
+5. Verify: each worker logs its idle-poll line (not 401 or 403), and one queued item completes.
+6. Revoke the old key in the console.
+
+A worker that receives 401, 403 or 404 for its key exits rather than retrying, so an expired key
+shows up as a crash-looping worker Deployment, not as silently stuck work. Recommended: issue one
+key per worker Deployment, so each has its own rate budget and can be rotated or revoked alone.
+
 ## Failure modes seen in practice
 
 - A personal operator key used by an automated worker, close to its expiry, discovered late.
+- A long-lived key created with a fork's pre-filled 30-day expiry because nobody cleared the field,
+  and workload keys issued with their default expiry and no rotation date recorded.
 - An auth secret committed as a workflow parameter default.
 - An event bus token committed in a manifest, including in a comment.
 - A compromised API key copied into a working-notes file that a secret scanner was configured to

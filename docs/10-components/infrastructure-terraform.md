@@ -142,7 +142,7 @@ rebuild, but keep the same shape.
 | `s3` | Bucket with `prevent_destroy`; optional versioning; optional public-read policy (`GetObject`, `GetObjectTagging`, `ListBucket`, `GetBucketLocation` for `*`) with the public-access block lifted; optional CORS (GET, HEAD; headers `range`, `if-match`; expose `etag`) | `bucket_name`, `make_public`, `enable_cors`, `allowed_cors_origins`, `enable_versioning` | Every bucket | The public data bucket must allow CORS from every app origin because the browser reads PMTiles, COGs and Parquet directly (see [../20-deployment/connecting-the-app-to-data.md](../20-deployment/connecting-the-app-to-data.md)). |
 | `ecr` | ECR repository `<proj>/<name>` with tag mutability and scan-on-push options; GitHub OIDC role (audience `sts.amazonaws.com`, `sub` matched against a list of subjects) with push and pull on that repository plus `ecr:GetAuthorizationToken` | `repo_name`, `image_tag_mutability`, `image_scan_on_push`, `github_repo_refs`, `github_oidc_provider_arn` | Image registry and CI publish identity | Driven by a list variable (`ecr_repo_list`). The public repositories' roles trust `repo:<org>/<repo>:*`, i.e. any branch, tag or pull request; tighten this. A stricter version ships in [`examples/terraform/modules/github_oidc_ecr`](../../examples/terraform/modules/github_oidc_ecr/). The GitHub OIDC provider is pre-existing and passed in by ARN. |
 | `batch` and `batch/job_def` | `terraform-aws-modules/batch`: Fargate and Fargate Spot compute environments, two job queues, one job definition with a job role on the data bucket | `batch_name`, `container_image`, `container_environment` | **Legacy.** The pre-EKS processing path | Unused since processing moved to Argo Workflows. Retry and timeout settings sit inside `container_properties`, where AWS ignores them. **Recommendation: do not rebuild it.** |
-| `tenant` (recommended, does not exist yet) | Per tenant: subdomain and certificate, SES identity, web-app instance, private and public buckets, tenant Argo namespace with its own IRSA ServiceAccount, ECR repositories and GitHub OIDC roles | `tenants` map (see [section 10](#10-tenant-overlays-and-the-recommended-multi-tenant-design)) | Add a project or client without editing shared files | Replaces hand-added module instances and hand-edited CORS and DNS lists. |
+| `tenant` (recommended; the reference now has one, checked 2026-11-24) | Per tenant: subdomain and certificate, SES identity, web-app instance, private and public buckets, worker namespace and workload-key Secrets, ECR repositories and GitHub OIDC roles (via `github_oidc_role`); a tenant Argo namespace with its own IRSA ServiceAccount when the tenant runs Argo pipelines | `tenants` map (see [section 10](#10-tenant-overlays-and-the-recommended-multi-tenant-design)) | Add a project or client without editing shared files | Replaces hand-added module instances and hand-edited CORS and DNS lists. Introduced in the reference by an in-state `moved`-block refactor ([section 10.3](#103-recommended-design)). |
 
 ## 4. Providers
 
@@ -285,12 +285,12 @@ Easy savings:
 | State bucket name hard-coded in every `backend` block and `terraform_remote_state` block | Cannot reuse the code in another account | Use an empty `backend "s3" {}` with `-backend-config` files, and pass the state bucket to remote-state blocks as a variable. See [examples/terraform/repo-layout.md](../../examples/terraform/repo-layout.md#partial-backend-configuration). |
 | Static IAM keys for Argo artifacts and SMTP | Long-lived credentials in Kubernetes Secrets | Argo: set `useSDKCreds: true` in the artifact repository and give the Argo server, controller and workflow ServiceAccounts IRSA access to the artifact bucket. SMTP: the app only speaks SMTP, so keep one IAM user per instance, restrict `ses:SendRawEmail` with a `ses:FromAddress` condition, and rotate. |
 | Short, account-global Secrets Manager names with no project or environment prefix, hard-coded in modules | A second environment in the same account collides; deleted secrets block re-creation during the recovery window | Prefix every name with `<proj>/<env>/` and pass names in as variables. |
-| `EC2NodeClass` uses `amiFamily: AL2` with an Ubuntu EKS AMI, and maps the 120 GiB volume to `/dev/xvda` | Wrong bootstrap user data for the AMI. *Inferred:* the Ubuntu root device is `/dev/sda1`, so nodes get the AMI's ~20 GiB root disk, which explains disk-pressure evictions | Use `amiFamily: AL2023` or `Bottlerocket` with `amiSelectorTerms: [{alias: ...}]`, and map the root device name the AMI actually uses. |
+| `EC2NodeClass` uses `amiFamily: AL2` with an Ubuntu EKS AMI, and mapped the 120 GiB volume to `/dev/xvda` | The block device mapping named a device the AMI does not use as root, so nodes booted on the AMI's 20 GiB root volume (about 16.6 GB allocatable ephemeral storage) and pods were evicted for disk pressure. **Confirmed and fixed (checked 2026-11-24):** the AMI's root device is `/dev/sda1`; mapping `/dev/sda1` with `rootVolume: true` raised new nodes to about 110 GB allocatable ephemeral storage. `amiFamily: AL2` with the Ubuntu AMI remains a mismatch. | Read the root device name from the AMI (`aws ec2 describe-images --image-ids <ami-id> --query 'Images[0].RootDeviceName'`), map exactly that name, and set `rootVolume: true` on the mapping so Karpenter treats it as the root volume. After the apply, check new nodes: `kubectl get nodes -o custom-columns='N:.metadata.name,E:.status.allocatable.ephemeral-storage'`. Existing nodes keep the old disk until Karpenter drift replaces them; give always-on pods SIGTERM handling and a PodDisruptionBudget rather than `karpenter.sh/do-not-disrupt`, which would block that replacement. Better still, use `amiFamily: AL2023` or `Bottlerocket` with `amiSelectorTerms: [{alias: ...}]`. |
 | GPU NodePool lists `g4.2xlarge` (not a real type; `g4dn.2xlarge` intended), sets `limits.gpu` (*inferred* ineffective; the resource name is `nvidia.com/gpu`) and `consolidateAfter: Never` | Unbounded, never-consolidated GPU spend | Fix the type, set `limits: {"nvidia.com/gpu": N}`, consolidate when empty. |
 | Karpenter Helm release passes an ECR Public token that changes every run | Permanent plan drift, so every apply touches Karpenter | Drop `repository_username`/`repository_password`; ECR Public allows anonymous pulls. |
 | Public EKS endpoint open to `0.0.0.0/0` | Larger attack surface | Restrict `cluster_endpoint_public_access_cidrs` or go private-only with a VPN or SSM bastion. |
 | One monolithic `services` state | Every tenant or app change plans against all shared infrastructure; unrelated drift forces `-target` applies | Split into `platform` (shared) and one state per tenant. |
-| Per-object-version IAM pins (a derived project deployment encodes each released data object's S3 version ID in an IAM policy) | Every data release becomes an infrastructure PR plus a manual apply, and hits the 6,144-character managed-policy limit | Keep release pinning in the data layer (manifests, S3 Object Lock or per-release prefixes). If pins stay in IAM, batch them per release in a tenant-local state with an automated plan and apply. |
+| Per-object-version IAM pins (a derived project deployment encoded each released data object's S3 version ID in an IAM policy) | Every data release becomes an infrastructure PR plus a manual apply, and hits the 6,144-character managed-policy limit | Keep release pinning in the data layer (manifests, S3 Object Lock or per-release prefixes). Grant by content-addressed prefix and verify content hashes in the consuming workflow; the derived project replaced its pins this way (checked 2026-11-24). See the `github_oidc_role` shape in [section 10.3](#103-recommended-design). |
 | RDS master credentials copied into the shared `argo` namespace | Every workflow that can read secrets in `argo` has database superuser | Create tenant databases from a separate, tightly scoped namespace or a one-off Job, and delete `db-admin` afterwards. |
 | external-dns allowed on every hosted zone (`policy_allowed_zone_ids = ["*"]`) | It can modify unrelated zones in the account | Pass the delegated zone IDs. |
 | Cognito issuer region hard-coded in the `argo` module | Breaks in any other region | Derive it from the provider region. |
@@ -377,6 +377,82 @@ flowchart LR
 - Private tenant configuration (tfvars, fixtures, runbooks) lives in a private overlay repository
   that consumes the shared modules by git ref (`source = "git::https://github.com/<org>/<modules-repo>.git//modules/tenant?ref=vX.Y.Z"`),
   so the shared repository carries no tenant names.
+
+#### Recommended first step: an in-state refactor with `moved` blocks
+
+Before splitting state, move the tenant's existing resources into `modules/tenant` inside the
+state they already live in. A derived project deployment did this (checked 2026-11-24): no
+cross-state `terraform state mv`, no recreate, and the shared files lost every tenant identifier.
+
+1. Write `modules/tenant` so it creates exactly what the hand-added module instances created,
+   with the same names and arguments. Add `variable "tenants"` (a map of objects) and
+   `module "tenant" { for_each = var.tenants ... }` in the root. Put tenant-named values only in
+   a tenant tfvars file.
+2. Compute the shared lists from the map, in the same order as before, so they plan as no change:
+   for example `allowed_cors_origins = concat([<platform origins>], local.tenant_origins)`, the
+   same for external-dns `domainFilters` and any shared bucket-grant lists.
+3. Add a `moved.tf` with one block per moved module or resource:
+
+   ```hcl
+   moved {
+     from = module.web_app_<tenant>
+     to   = module.tenant["<tenant>"].module.web_app
+   }
+   moved {
+     from = module.ecr["<tenant-app-repo>"]
+     to   = module.tenant["<tenant>"].module.ecr["app"]
+   }
+   ```
+
+4. Plan. The goal is a **zero-diff refactor**: every moved resource shows only `has moved to`, and
+   any other line is either a change you intended in the same pull request or a bug in the module.
+   Read the plan for shared resources (CORS, DNS filters, shared IAM) and stop if any changes.
+5. Apply with `-target` only if unrelated drift forces it. Terraform requires **both the old and
+   the new address** of every moved resource in the target list, for example
+   `-target='module.tenant["<tenant>"]' -target='module.web_app_<tenant>' -target='module.ecr["<tenant-app-repo>"]'`.
+   Re-plan with the same targets and confirm the counts before applying.
+6. Keep `moved.tf` until every workspace that holds the state has applied once, then delete it in a
+   later pull request.
+
+Gotchas seen: a child module that declares its own `provider` block cannot be called with
+`for_each`; replace the block with `configuration_aliases` in `required_providers` and pass the
+provider in. Once the tenant is a module instance, splitting it into its own state (phase 2) is a
+separate, optional step.
+
+#### `github_oidc_role`: one generic CI role module
+
+The derived project's CI roles now come from one small module (checked 2026-11-24). Its shape:
+
+| Input or rule | Behaviour |
+|---|---|
+| `role_name` | Stable; external CI references it. Validated as an IAM role name. |
+| `subjects` | Exact token subjects: `repo:<org>/<repo>:ref:refs/heads/<branch>`, the immutable `repo:<org>@<org-id>/<repo>@<repo-id>:ref:...` form, or `repo:<org>/<repo>:environment:<name>`. Validation refuses an empty list, anything not starting with `repo:`, and anything ending in `:*` or `:pull_request`. The trust condition uses `StringEquals`. |
+| `allow_wildcard_subjects` | Default `false`. A precondition fails the plan if a subject contains `*` unless this is set deliberately (for example `ref:refs/tags/v*`), which switches the test to `StringLike`. |
+| `policy_json` | One customer-managed policy. Grant data access by **content-addressed prefix** (keys that contain the sha256 of the content) and verify the hash in the consuming workflow, instead of listing per-object version IDs. A release then changes data, not IAM. |
+| Policy size guard | A precondition measures `length(jsonencode(jsondecode(var.policy_json)))` (IAM counts without whitespace) and fails the plan above 6,144 characters, with a message to grant by prefix instead. |
+| Audience | Always `sts.amazonaws.com`; the GitHub OIDC provider ARN is passed in and validated. |
+| Tests | Plan-only `terraform test` files cover the subject validation, the wildcard precondition and the size guard. |
+
+Switching from version pins to prefix grants cannot break a consumer that already works: a prefix
+grant is a superset of the pinned versions. Check that the consumers verify hashes before relying
+on the prefix alone.
+
+#### ECR lifecycle: protect releases first
+
+ECR evaluates each image against the first rule (lowest priority number) that selects it, and only
+that rule. Order the rules so releases are never expired by a count rule (reference, checked
+2026-11-24):
+
+| Priority | Selection | Action | Why |
+|---|---|---|---|
+| 1 | `tagStatus: tagged`, `tagPrefixList: ["v"]`, `imageCountMoreThan` a high number (for example 1000) | expire beyond that count | Release tags (`v0.3.2`) match this rule and so never reach rule 3. One rule per release prefix. |
+| 2 | `tagStatus: untagged`, `sinceImagePushed` 14 days | expire | Old builds and orphaned manifests. ECR does not expire an image that a tagged image index still references. |
+| 3 | `tagStatus: tagged`, `tagPatternList: ["*"]`, `imageCountMoreThan` N (for example 100) | expire | Bounds CI build tags. **Every digest or tag Flux deploys must be among the newest N tagged images**, or the next node that pulls it fails. |
+
+Before the first apply on an existing repository, run `aws ecr start-lifecycle-policy-preview` and
+confirm that nothing a manifest, template default or `CronWorkflow` still references would be
+expired. The generic [github_oidc_ecr](../../examples/terraform/modules/github_oidc_ecr/) example
+has only the untagged rule; add rules 1 and 3 when you adopt it.
 
 Suggested `tenants` entry shape:
 

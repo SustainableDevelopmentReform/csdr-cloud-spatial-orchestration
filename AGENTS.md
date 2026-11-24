@@ -35,6 +35,7 @@ in other repositories.
 | Deploy for a team | [docs/20-deployment/deployment-tiers.md](docs/20-deployment/deployment-tiers.md), then [single-vm.md](docs/20-deployment/single-vm.md) or [playbook-new-aws-deployment.md](docs/60-playbooks/playbook-new-aws-deployment.md) |
 | Rebuild the private Terraform repository | [docs/10-components/infrastructure-terraform.md](docs/10-components/infrastructure-terraform.md), [docs/20-deployment/aws-eks.md](docs/20-deployment/aws-eks.md), [examples/terraform/](examples/terraform/) |
 | Rebuild the private Flux repository | [docs/10-components/cluster-flux-argo.md](docs/10-components/cluster-flux-argo.md), [examples/flux/](examples/flux/), [examples/argo/](examples/argo/) |
+| Run a queue worker on the cluster | [examples/flux/worker-deployment.yaml](examples/flux/worker-deployment.yaml), then [compute-placement.md](docs/30-processing/compute-placement.md#queue-rule) |
 | Make processed data appear in an app instance | [docs/20-deployment/connecting-the-app-to-data.md](docs/20-deployment/connecting-the-app-to-data.md) |
 | Run a dataset, boundary or product | [docs/30-processing/running-a-workflow.md](docs/30-processing/running-a-workflow.md) |
 | Decide where a job should run | [docs/30-processing/compute-placement.md](docs/30-processing/compute-placement.md) |
@@ -180,7 +181,7 @@ in other repositories.
 | [product-wrapper-template.yaml](examples/argo/product-wrapper-template.yaml) | Product wrapper: parameters and `templateRef` to the engine |
 | [products-engine-template.yaml](examples/argo/products-engine-template.yaml) | Product engine: fan-out, retry-escalated resources, consolidate, provenance |
 | [catalogue-api-secret.example.yaml](examples/argo/catalogue-api-secret.example.yaml) | Shape of the `csdr-api` Secret (keys `csdr-api-hostname`, `csdr-api-key`) |
-| [cronworkflow-poller.example.yaml](examples/argo/cronworkflow-poller.example.yaml) | The not-recommended per-minute poller next to the recommended long-running worker |
+| [cronworkflow-poller.example.yaml](examples/argo/cronworkflow-poller.example.yaml) | The not-recommended per-minute poller next to a minimal poller sketch; the recommended form is `examples/flux/worker-deployment.yaml` |
 
 ### examples/flux
 
@@ -194,6 +195,9 @@ in other repositories.
 | [app-instance-overlay/kustomization.yaml](examples/flux/app-instance-overlay/kustomization.yaml), [deployment-patch.yaml](examples/flux/app-instance-overlay/deployment-patch.yaml) | Per-environment overlay: replicas, image, hostnames, env |
 | [argo-helmrelease.example.yaml](examples/flux/argo-helmrelease.example.yaml) | Argo Workflows `HelmRelease` with SSO values, persistence and archive |
 | [once/create-app-db.workflow.yaml](examples/flux/once/create-app-db.workflow.yaml) | One-off database and role creation from secrets |
+| [tenant-kustomizations.yaml](examples/flux/tenant-kustomizations.yaml) | Tenant chain `<tenant>-app-migrate` -> `<tenant>-app` -> `<tenant>-workers`; ownership-handover rule |
+| [app-migrate-job.yaml](examples/flux/app-migrate-job.yaml) | Migrate Job named with the image digest; one release pull request changes Deployment and Job together |
+| [worker-deployment.yaml](examples/flux/worker-deployment.yaml) | Recommended queue worker: Deployment poller, no IRSA, workload key from a Secret, heartbeat liveness, request budget |
 
 ### examples/terraform
 

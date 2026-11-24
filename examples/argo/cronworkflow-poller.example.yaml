@@ -1,10 +1,17 @@
-# Queue polling: the pattern NOT to use, and the recommended alternative.
+# Queue polling: the pattern NOT to use, and a minimal sketch of the recommended alternative.
+#
+# THE RECOMMENDED FORM IS examples/flux/worker-deployment.yaml (checked 2026-11-24): a hardened
+# Deployment poller with no cloud identity, the workload key from a Secret, SIGTERM-safe shutdown,
+# heartbeat liveness, quiet idle logging and the rate-budget arithmetic. Copy that file, not the
+# short Deployment at the end of this one, which is kept only for the side-by-side comparison.
 #
 # Read docs/30-processing/compute-placement.md for the decision rules and the measured cost of the
 # anti-pattern. Summary: a derived project deployment ran a CronWorkflow every one to two minutes
 # that started a pod to ask the app "is there queued work?". Almost every pod found nothing,
 # each one pulled a large image onto a node, and the pods caused most node launches and all of the
-# infrastructure failures in that period. The scheduler was being used as a queue.
+# infrastructure failures in that period. The scheduler was being used as a queue. That deployment
+# has since replaced its CronWorkflow pollers with long-running Deployment pollers in a tenant
+# namespace (checked 2026-11-24).
 #
 # +----------------------------------------------+---------------------------------------------+
 # | NOT RECOMMENDED: CronWorkflow, pod per poll  | RECOMMENDED: one long-running poller        |
@@ -17,11 +24,14 @@
 # +----------------------------------------------+---------------------------------------------+
 #
 # Alternatives that are also fine: the app submits an Argo Workflow only when it enqueues work
-# (Argo Server API or an Argo Events webhook), or the app runs small jobs in-process.
+# (Argo Server API or an Argo Events webhook), or the app runs small jobs in-process. A CronWorkflow
+# remains right for real schedules of an hour or more; a GitOps manifest check should refuse any
+# CronWorkflow that fires more often than every 60 minutes.
 #
 # <worker-cli> is a placeholder. The public toolkit (csdr-cloud-spatial@f6cda09, checked 2026-11)
 # does not ship a queue worker command. A worker must loop "claim one item -> process -> report ->
-# sleep --poll-seconds" until stopped.
+# sleep --poll-seconds" until stopped. worker-deployment.yaml lists the flags a derived toolkit
+# added for this (`csdr <kind> worker --poll-seconds 60 --quiet-empty --heartbeat-file ...`).
 #
 # ------------------------------------------------------------------------------------------------
 # NOT RECOMMENDED. Shown so it can be recognised. suspend: true so that applying it does nothing.
@@ -55,7 +65,8 @@ spec:
               memory: 512Mi
 ---
 # ------------------------------------------------------------------------------------------------
-# RECOMMENDED: a long-running poller Deployment.
+# RECOMMENDED SHAPE, minimal sketch. Use examples/flux/worker-deployment.yaml for the full version
+# (it also uses a workload-key variable rather than a general CSDR_API_KEY).
 # ------------------------------------------------------------------------------------------------
 apiVersion: v1
 kind: ServiceAccount

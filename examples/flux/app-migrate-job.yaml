@@ -1,0 +1,86 @@
+# Database migration Job for one app release, named with the image digest.
+#
+# Goes to: tenants/<tenant>/app/migrate/job.yaml (plus a kustomization.yaml listing it, with
+# `namespace: <proj>-<tenant>-web-app-ns`), applied by `<tenant>-app-migrate`
+# (tenant-kustomizations.yaml). The same pattern works for a non-tenant instance with its own
+# migrate Kustomization.
+#
+# Why: the app image does not migrate on start-up (csdr-cloud-spatial-app, checked 2026-11). Its
+# entrypoint only supervises the web and API processes; the bundled drizzle migrator must be run
+# separately. `<tenant>-app` dependsOn `<tenant>-app-migrate` with wait: true, so the Deployment
+# rolls only after this Job completed against the new image.
+#
+# Naming: the Job name ends in the first 12 hex characters of the image digest. Job templates are
+# immutable, so a new release must create a new Job; the old one is pruned by Flux. Consequences:
+#   - Do not set ttlSecondsAfterFinished. If the TTL controller deletes the completed Job, Flux
+#     re-creates it on the next reconcile and the migration runs again (a no-op, but noise).
+#   - A release is one pull request that changes the Deployment image digest and this Job's image
+#     digest and name together. A derived project keeps a small release script that takes one
+#     `sha256:<digest>`, validates it (64 lowercase hex), checks that each file holds exactly one
+#     pinned image line (and the Job exactly one digest-suffixed name), rewrites the Deployment
+#     image, the Job image and the Job name in place, verifies the result and prints the files it
+#     touched. Flags, replicas and workers are edited by hand in the same pull request, and the
+#     manifest check runs on it (docs/20-deployment/new-project-deployment.md).
+#
+# Placeholders: <proj>, <tenant>, <registry>, <app-image>, <digest>, <digest12>, <db-name>.
+# The Secret `<proj>-<tenant>-web-app-secret` is the one Terraform creates for the app instance.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: <proj>-<tenant>-web-app-migrate-<digest12>
+  namespace: <proj>-<tenant>-web-app-ns
+  labels:
+    app.kubernetes.io/part-of: <proj>-<tenant>-web-app
+    app.kubernetes.io/component: migrate
+spec:
+  backoffLimit: 2 # retries run one after another, never two migrators at once
+  template:
+    metadata:
+      labels:
+        # Deliberately NOT `app: <proj>-<tenant>-web-app`: the Services and the
+        # PodDisruptionBudget select on that label and must never pick up the migrate pod.
+        app.kubernetes.io/part-of: <proj>-<tenant>-web-app
+        app.kubernetes.io/component: migrate
+    spec:
+      restartPolicy: Never
+      serviceAccountName: <proj>-<tenant>-web-app-sa
+      containers:
+        - name: migrate
+          image: <registry>/<app-image>@sha256:<digest> # identical to the Deployment's image
+          imagePullPolicy: IfNotPresent
+          # The migrations folder is the relative path ./drizzle, so the working directory matters.
+          command: ["sh", "-c", "cd /app/backend/migrate && node index.js"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          env:
+            # Same values and Secret references as the Deployment; nothing else. No envFrom.
+            - name: DATABASE_HOST
+              value: db-endpoint.db.svc.cluster.local
+            - name: DATABASE_PORT
+              value: "5432"
+            - name: DATABASE_NAME
+              value: <db-name>
+            - name: DATABASE_USER
+              valueFrom:
+                secretKeyRef:
+                  name: <proj>-<tenant>-web-app-secret
+                  key: db_username
+            - name: DATABASE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: <proj>-<tenant>-web-app-secret
+                  key: db_password
+            # The server env schema is validated on import, so the migrator needs it too.
+            - name: BETTER_AUTH_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: <proj>-<tenant>-web-app-secret
+                  key: better_auth_secret
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              memory: 1Gi

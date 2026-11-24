@@ -82,11 +82,18 @@ retries escalate memory but not the deadline.
 
 ### Queue rule
 
-Never poll with a `CronWorkflow` at one or two minute intervals. The toolkit's workers already
-accept `--poll-seconds`; run one Deployment per worker type with that flag, requests of about 250m
+Never poll with a `CronWorkflow` at one or two minute intervals. Queue workers (`csdr <kind> worker`
+in a derived toolkit; the public toolkit at `f6cda09` ships none) accept `--poll-seconds`; run one
+Deployment per worker type with that flag, requests of about 250m
 CPU and 512 MiB, no IRSA, and the workload key from a Secret. If you want the cluster to do nothing
 when there is nothing to do, have the app submit a Workflow when an item is enqueued (Argo API or an
 Argo Events webhook) rather than having the cluster ask every minute.
+
+The copyable form, with SIGTERM grace, heartbeat liveness, quiet idle logging and the request-budget
+arithmetic for `--poll-seconds`, is [worker-deployment.yaml](../../examples/flux/worker-deployment.yaml).
+The derived project above now runs its source-import queues as Deployment pollers at
+`--poll-seconds 60` (checked 2026-11-24); the heartbeat and quiet-idle flags arrive with its next
+worker image.
 
 ## Recording off-cluster work correctly
 

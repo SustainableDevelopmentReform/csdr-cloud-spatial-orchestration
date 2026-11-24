@@ -18,7 +18,11 @@ files and how to use them.
 | [product-wrapper-template.yaml](product-wrapper-template.yaml) | `WorkflowTemplate` | Product wrapper for one (dataset, geometry) pair. Data only. Calls the engine with `templateRef`. |
 | [products-engine-template.yaml](products-engine-template.yaml) | `WorkflowTemplate` | Products engine for one dataset family: run id, list, fan-out `process-geometry` with retry-escalated memory, consolidate, provenance with `sprig.replace`. |
 | [catalogue-api-secret.example.yaml](catalogue-api-secret.example.yaml) | `Secret` | Skeleton of `argo/csdr-api` with keys `csdr-api-hostname` and `csdr-api-key` (mapped to env `CSDR_API_HOSTNAME`, `CSDR_API_KEY`). Terraform creates it from Secrets Manager `<proj>/<env>/argo/csdr-api` in the reference setup. Never commit a filled copy. |
-| [cronworkflow-poller.example.yaml](cronworkflow-poller.example.yaml) | `CronWorkflow`, `Deployment` | The pod-per-minute polling anti-pattern (suspended) next to the recommended long-running poller. |
+| [cronworkflow-poller.example.yaml](cronworkflow-poller.example.yaml) | `CronWorkflow`, `Deployment` | The pod-per-minute polling anti-pattern (suspended) next to a minimal sketch of a long-running poller. For the recommended, hardened form copy [../flux/worker-deployment.yaml](../flux/worker-deployment.yaml) instead (checked 2026-11-24). |
+
+**Queue workers are not Argo objects.** Run them as long-running Deployment pollers, applied by
+the tenant's own Flux Kustomization, using [../flux/worker-deployment.yaml](../flux/worker-deployment.yaml).
+Keep `CronWorkflow`s for real schedules of an hour or more (checked 2026-11-24).
 
 ## Placeholders
 

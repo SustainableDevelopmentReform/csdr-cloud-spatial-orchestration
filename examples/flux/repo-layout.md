@@ -19,14 +19,15 @@ in the reference but are advised by [cluster-flux-argo.md](../../docs/10-compone
 │       │   └── kustomization.yaml
 │       ├── infrastructure.yaml        # Kustomizations infra-controllers and infra-configs
 │       ├── apps.yaml                  # Kustomization apps -> ./apps/<env>
-│       └── workflows.yaml             # Kustomization workflows -> ./workflows/<env>
+│       ├── workflows.yaml             # Kustomization workflows -> ./workflows/<env>
+│       └── <tenant>.yaml              # (tenant) <tenant>-app-migrate -> <tenant>-app -> <tenant>-workers
 ├── infrastructure/
 │   ├── controllers/                   # things that install CRDs or controllers
 │   │   ├── kustomization.yaml
 │   │   ├── cert-manager.yaml          #   Namespace, HelmRepository, HelmRelease (minor pinned, CRDs on)
 │   │   ├── ingress-nginx.yaml         #   Namespace, HelmRepository, HelmRelease (pin the chart version)
 │   │   ├── db-proxy.yaml              #   TCP relay in namespace db for operator port-forward (no pooling)
-│   │   └── notifications.yaml         #   Flux Provider (Slack) + Alert (the reference has no Alert)
+│   │   └── notifications.yaml         #   Flux Provider (Slack) + Alert (the reference added one 2026-11-24)
 │   └── configs/                       # objects that need those CRDs
 │       ├── kustomization.yaml
 │       ├── cluster-issuers.yaml       #   letsencrypt-staging and letsencrypt-production, HTTP-01 via nginx
@@ -59,13 +60,27 @@ in the reference but are advised by [cluster-flux-argo.md](../../docs/10-compone
         │   ├── geometry-<name>.yaml   #   geometry templates
         │   ├── product-<d>-<g>.yaml   #   product wrappers (data only)
         │   └── products-<d>.yaml      #   product engines
-        ├── cron/                      # CronWorkflows: real schedules only, never queue polling
+        ├── cron/                      # CronWorkflows: real schedules only (>= 60 min), never queue polling
         └── once/                      # one-off Workflows submitted by hand; not in any kustomization
+├── tenants/                           # (tenant) one directory per derived project; never under apps/ or workflows/
+│   └── <tenant>/
+│       ├── app/
+│       │   ├── base/                  #   Deployment, Services, Ingress for the tenant app instance
+│       │   ├── <env>/                 #   overlay: image digest, 2 replicas, surge 1 / unavailable 0,
+│       │   │                          #     probes, PodDisruptionBudget, preferred anti-affinity, env
+│       │   └── migrate/               #   migrate Job named with the image digest (Kustomization <tenant>-app-migrate)
+│       ├── workers/                   #   ServiceAccount (no IRSA) + one Deployment poller per worker kind
+│       └── release.sh                 #   optional: rewrites the app and migrate digests together
+└── checks/                            # (recommended) manifest check run in CI on every pull request
 ```
 
-Tenant workloads (a derived project) do not belong in these shared directories. Give each tenant
-its own `GitRepository` and `Kustomization`, and its own workflow namespace. See "Multi-tenant
-lessons" in [cluster-flux-argo.md](../../docs/10-components/cluster-flux-argo.md).
+Tenant workloads (a derived project) do not belong in the shared `apps/` and `workflows/`
+directories. Give each tenant its own `Kustomization` chain under `tenants/<tenant>/` (and, once it
+has its own private repository, its own `GitRepository`), and its own namespaces. A derived project
+deployment uses this layout (checked 2026-11-24). Generic files:
+[tenant-kustomizations.yaml](tenant-kustomizations.yaml),
+[app-migrate-job.yaml](app-migrate-job.yaml), [worker-deployment.yaml](worker-deployment.yaml).
+See "Multi-tenant lessons" in [cluster-flux-argo.md](../../docs/10-components/cluster-flux-argo.md).
 
 ## Related
 
