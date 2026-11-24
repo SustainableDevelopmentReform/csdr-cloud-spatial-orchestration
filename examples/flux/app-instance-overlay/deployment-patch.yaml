@@ -1,0 +1,32 @@
+# Strategic-merge patch: env entries merge by name with the base list.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: <instance>-web-app
+spec:
+  replicas: 2 # 1 is acceptable for a dev instance; use at least 2 where rollouts must not drop requests
+  template:
+    spec:
+      containers:
+        - name: web-app
+          env:
+            - name: APP_URL
+              value: https://<app-host>
+            - name: AUTH_BASE_URL
+              value: https://<app-host>
+            # Comma-separated origins allowed to call the auth endpoints.
+            - name: TRUSTED_ORIGINS
+              value: https://<app-host>
+            # One database per instance on the shared Postgres server. Create it first with
+            # once/create-app-db.workflow.yaml.
+            - name: DATABASE_NAME
+              value: <instance-db-name>
+            # true: anonymous visitors can read public content. false: sign-in required.
+            - name: ACCESS_CONTROL_ALLOW_ANONYMOUS_PUBLIC
+              value: "true"
+            # Comma-separated origins allowed to fetch boundary PMTiles from this instance
+            # (for example downstream applications). Empty = none beyond the app itself.
+            - name: PMTILES_ALLOWED_ORIGINS
+              value: https://<app-host>
+            - name: EMAIL_SENDER
+              value: '"Spatial Data Framework" <noreply@<domain>>'

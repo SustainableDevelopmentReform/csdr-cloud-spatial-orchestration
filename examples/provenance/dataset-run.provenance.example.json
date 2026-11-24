@@ -1,0 +1,49 @@
+{
+  "id": "bdd55294-dfd2-45b2-b963-a14a028e44ef",
+  "dataType": "stac-geoparquet",
+  "dataEtag": "7b3601295b7abab17b68e9a917ed9661",
+  "dataSize": 20736,
+  "dataUrl": "s3://csdr-public-dev/datasets/seagrass-global/0-0-1/seagrass-global.parquet",
+  "description": "",
+  "imageCode": "https://github.com/SustainableDevelopmentReform/csdr-cloud-spatial/tree/ae898ed92fd21717c2fc6135a89ce8ace8222850/",
+  "imageTag": "<account-id>.dkr.ecr.<region>.amazonaws.com/csdr/csdr-cloud-spatial:0.0.0-504-gae898ed",
+  "provenanceUrl": "s3://csdr-public-dev/datasets/seagrass-global/0-0-1/seagrass-global.parquet.provenance.json",
+  "provenanceUpdated": "2026-07-16T00:23:15.585482+00:00Z",
+  "workflowDag": [
+    {
+      "label": "Index 2 Global 10-meter Seagrass STAC items into a single parquet file",
+      "command": "csdr stac index --source-stac-items s3://<data-bucket>/global-seagrass-10m/global-seagrass-2019-2020-mosaic/global-seagrass-2019-2020-mosaic.json,s3://<data-bucket>/global-seagrass-10m/global-seagrass-2023-2024-mosaic/global-seagrass-2023-2024-mosaic.json --target-location s3://csdr-public-dev/datasets/seagrass-global/0-0-1 --target-filename seagrass-global --asset-name global_seagrass --dataset-name Global 10-meter Seagrass --overwrite",
+      "inputs": {
+        "source_stac_items": [
+          "s3://<data-bucket>/global-seagrass-10m/global-seagrass-2019-2020-mosaic/global-seagrass-2019-2020-mosaic.json",
+          "s3://<data-bucket>/global-seagrass-10m/global-seagrass-2023-2024-mosaic/global-seagrass-2023-2024-mosaic.json"
+        ],
+        "asset_name": "global_seagrass"
+      },
+      "outputs": {
+        "target_file": "s3://csdr-public-dev/datasets/seagrass-global/0-0-1/seagrass-global.parquet"
+      },
+      "completed_at": "2026-07-16T00:22:59.875494+00:00Z",
+      "source": {
+        "file": "/code/csdr/cli_dataset_stac.py",
+        "line": 96,
+        "function": "index_stac",
+        "github": "https://github.com/SustainableDevelopmentReform/csdr-cloud-spatial/blob/ae898ed92fd21717c2fc6135a89ce8ace8222850/csdr/cli_dataset_stac.py#L96"
+      },
+      "order": 0
+    }
+  ],
+  "workflowDagSimple": {
+    "description": "Prepare the Global 10-meter Seagrass dataset (2019-2020 and 2023-2024 mosaics) at 10m resolution.",
+    "inputs": [
+      "Global Seagrass STAC items (two multi-year mosaics)"
+    ],
+    "methods": [
+      "Index STAC items to STAC-Geoparquet"
+    ],
+    "outputs": [
+      "STAC-Geoparquet on AWS S3"
+    ]
+  },
+  "sourceMetadataUrl": "https://zenodo.org/records/18612240"
+}

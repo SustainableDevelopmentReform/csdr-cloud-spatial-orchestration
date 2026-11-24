@@ -1,0 +1,88 @@
+{
+  "id": "f6a226f5-b518-4ece-b606-f0e29273b1d2",
+  "dataType": "parquet",
+  "dataEtag": "f6576643dd63f808e4ce3f62b0f43217",
+  "dataSize": 97007,
+  "dataUrl": "s3://csdr-public-dev/products/seagrass-global-eez/0-0-1/runs/7f13e889-9c74-5e98-b1cd-a499d9972d58/global_seagrass/f6a226f5-b518-4ece-b606-f0e29273b1d2.parquet",
+  "description": "",
+  "imageCode": "https://github.com/SustainableDevelopmentReform/csdr-cloud-spatial/tree/ae898ed92fd21717c2fc6135a89ce8ace8222850/",
+  "imageTag": "<account-id>.dkr.ecr.<region>.amazonaws.com/csdr/csdr-cloud-spatial:0.0.0-504-gae898ed",
+  "provenanceUrl": "s3://csdr-public-dev/products/seagrass-global-eez/0-0-1/runs/7f13e889-9c74-5e98-b1cd-a499d9972d58/global_seagrass/f6a226f5-b518-4ece-b606-f0e29273b1d2.parquet.provenance.json",
+  "provenanceUpdated": "2026-07-16T12:44:39.139418+00:00Z",
+  "workflowDag": [
+    {
+      "label": "Process 327 geometries for 2 years to compute indicators",
+      "command": "csdr products process-geometry --geometry-id {geometry_id} --product-id f6a226f5-b518-4ece-b606-f0e29273b1d2 --run-id 7f13e889-9c74-5e98-b1cd-a499d9972d58 --geometry-provenance-url s3://csdr-public-dev/geometries/eez-v4/0-0-1/runs/3e55c4fd-c4cd-5a66-b32b-7bfafc31bc75/EEZ_land_union_v4_202410.parquet.provenance.json --dataset-provenance-url s3://csdr-public-dev/datasets/seagrass-global/0-0-1/seagrass-global.parquet.provenance.json --target-location s3://csdr-public-dev/products/seagrass-global-eez/0-0-1/runs/7f13e889-9c74-5e98-b1cd-a499d9972d58 --indicators-to-extract {\"sum-seagrass-area\": {\"indicator-name\": \"global_seagrass\", \"indicator-value\": 1}} --datetime-string-match {datetime} --load-kwargs {\"resolution\": 10, \"crs\": \"epsg:6933\", \"chunks\": {\"x\": 4096, \"y\": 4096}} --no-overwrite --use-dask --dask-opts {\"n_workers\": 2, \"threads_per_worker\": 4, \"memory_limit\": \"16GB\"}",
+      "inputs": {
+        "geometry_provenance_url": "s3://csdr-public-dev/geometries/eez-v4/0-0-1/runs/3e55c4fd-c4cd-5a66-b32b-7bfafc31bc75/EEZ_land_union_v4_202410.parquet.provenance.json",
+        "dataset_provenance_url": "s3://csdr-public-dev/datasets/seagrass-global/0-0-1/seagrass-global.parquet.provenance.json",
+        "indicator_name": "global_seagrass",
+        "years": [
+          "2020",
+          "2024"
+        ]
+      },
+      "outputs": {
+        "geometries_processed": 327
+      },
+      "completed_at": "2026-07-16T12:44:25.270626+00:00Z",
+      "source": {
+        "file": "/code/csdr/cli_products.py",
+        "line": 213,
+        "function": "process_geometry",
+        "github": "https://github.com/SustainableDevelopmentReform/csdr-cloud-spatial/blob/ae898ed92fd21717c2fc6135a89ce8ace8222850/csdr/cli_products.py#L213"
+      },
+      "order": 0
+    },
+    {
+      "label": "Consolidate per-geometry-and-year results into a single product parquet",
+      "command": "csdr products consolidate --product-id f6a226f5-b518-4ece-b606-f0e29273b1d2 --location s3://csdr-public-dev/products/seagrass-global-eez/0-0-1/runs/7f13e889-9c74-5e98-b1cd-a499d9972d58 --geometry-provenance-url s3://csdr-public-dev/geometries/eez-v4/0-0-1/runs/3e55c4fd-c4cd-5a66-b32b-7bfafc31bc75/EEZ_land_union_v4_202410.parquet.provenance.json --dataset-provenance-url s3://csdr-public-dev/datasets/seagrass-global/0-0-1/seagrass-global.parquet.provenance.json --indicator-name global_seagrass",
+      "inputs": {
+        "location": "s3://csdr-public-dev/products/seagrass-global-eez/0-0-1/runs/7f13e889-9c74-5e98-b1cd-a499d9972d58",
+        "indicator_name": "global_seagrass"
+      },
+      "outputs": {
+        "target_url": "s3://csdr-public-dev/products/seagrass-global-eez/0-0-1/runs/7f13e889-9c74-5e98-b1cd-a499d9972d58/global_seagrass/f6a226f5-b518-4ece-b606-f0e29273b1d2.parquet"
+      },
+      "completed_at": "2026-07-16T12:44:25.314400+00:00Z",
+      "source": {
+        "file": "/code/csdr/cli_products.py",
+        "line": 372,
+        "function": "consolidate_product",
+        "github": "https://github.com/SustainableDevelopmentReform/csdr-cloud-spatial/blob/ae898ed92fd21717c2fc6135a89ce8ace8222850/csdr/cli_products.py#L372"
+      },
+      "order": 1
+    }
+  ],
+  "workflowDagSimple": {
+    "description": "Intersect the Global 10-meter Seagrass dataset with EEZ boundaries to calculate seagrass area per EEZ (2019-2020 and 2023-2024).",
+    "inputs": [
+      {
+        "description": "Global Seagrass raster dataset 10m (2019-2020, 2023-2024)",
+        "type": "dataset",
+        "run_id": "2e9e9d52-9f12-4aab-b805-620e71fed1b1"
+      },
+      {
+        "description": "Global EEZ boundaries",
+        "type": "geometry",
+        "run_id": "3e55c4fd-c4cd-5a66-b32b-7bfafc31bc75"
+      }
+    ],
+    "methods": [
+      "Intersect and calculate area (per EEZ, per epoch)"
+    ],
+    "outputs": [
+      "Global Seagrass per EEZ Product"
+    ],
+    "indicators": [
+      {
+        "description": "Seagrass Area (m²)",
+        "indicator_id": "sum-seagrass-area",
+        "product_run_id": "7f13e889-9c74-5e98-b1cd-a499d9972d58"
+      }
+    ]
+  },
+  "datasetRunId": "2e9e9d52-9f12-4aab-b805-620e71fed1b1",
+  "geometriesRunId": "3e55c4fd-c4cd-5a66-b32b-7bfafc31bc75",
+  "productRunId": "7f13e889-9c74-5e98-b1cd-a499d9972d58"
+}

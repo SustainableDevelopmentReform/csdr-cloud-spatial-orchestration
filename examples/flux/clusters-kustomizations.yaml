@@ -1,0 +1,84 @@
+# The four Flux Kustomizations that make up one cluster, as they would sit in
+# clusters/<env>/infrastructure.yaml, clusters/<env>/apps.yaml and clusters/<env>/workflows.yaml.
+# They are applied by the root Kustomization `flux-system` (see gotk-sync.example.yaml).
+#
+# Dependency chain: infra-controllers -> infra-configs -> {apps, workflows}.
+# infra-configs needs the CRDs from infra-controllers (cert-manager ClusterIssuers).
+# apps and workflows need the ClusterIssuers and the StorageClass from infra-configs.
+# Argo CRDs come from the argo-workflows HelmRelease in `apps`; the `workflows` Kustomization only
+# succeeds once those CRDs exist (see the note on workflows below).
+#
+# Reference values (checked 2026-11): controllers and configs every 1h with 1m retry; apps and
+# workflows every 10m; prune and wait everywhere; 5m timeout.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: infra-controllers
+  namespace: flux-system
+spec:
+  interval: 1h
+  retryInterval: 1m
+  timeout: 5m
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  path: ./infrastructure/controllers
+  prune: true
+  wait: true
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: infra-configs
+  namespace: flux-system
+spec:
+  dependsOn:
+    - name: infra-controllers
+  interval: 1h
+  retryInterval: 1m
+  timeout: 5m
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  path: ./infrastructure/configs
+  prune: true
+  wait: true
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: apps
+  namespace: flux-system
+spec:
+  dependsOn:
+    - name: infra-configs
+  interval: 10m
+  retryInterval: 2m
+  timeout: 5m
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  path: ./apps/<env>
+  prune: true
+  wait: true
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: workflows
+  namespace: flux-system
+spec:
+  # The reference deployment depends on infra-configs only. Depending on `apps` as well makes the
+  # Argo CRDs a hard prerequisite on a fresh cluster, at the cost of coupling workflow template
+  # changes to the health of every app. Choose one deliberately.
+  dependsOn:
+    - name: infra-configs
+  interval: 10m
+  retryInterval: 2m
+  timeout: 5m
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  path: ./workflows/<env>
+  prune: true
+  wait: true

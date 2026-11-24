@@ -1,0 +1,114 @@
+# Product wrapper WorkflowTemplate: one per (dataset, geometry) pair, named
+# product-<dataset-name>-<geometry-name>. It holds DATA ONLY and calls the shared
+# products-<dataset-name> engine (products-engine-template.yaml) through templateRef.
+#
+# Why the wrapper repeats the spec-level fields and declares every parameter:
+# templateRef copies only the engine's template into this Workflow. The engine's
+# {{ workflow.parameters.X }} references resolve against THIS template's spec.arguments, and
+# serviceAccountName, podGC, ttlStrategy, podMetadata, nodeSelector and parallelism are taken from
+# THIS spec. The engine's own spec-level settings and argument defaults are ignored.
+# The explicit pass-through under `arguments` below documents the contract and keeps the wrapper
+# working if the engine is later changed to read inputs instead of workflow parameters.
+#
+# Replace every <placeholder>. See README.md in this directory for the meaning of each parameter.
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: product-<dataset-name>-<geometry-name>
+  namespace: argo
+spec:
+  entrypoint: workflow-entrypoint
+  serviceAccountName: argo-workflow-sa
+  podGC:
+    strategy: OnPodSuccess
+  ttlStrategy:
+    secondsAfterCompletion: 86400
+  podMetadata:
+    annotations:
+      karpenter.sh/do-not-disrupt: "true"
+  nodeSelector:
+    karpenter.sh/capacity-type: spot
+  parallelism: 32
+  arguments:
+    parameters:
+      - name: image
+        value: <registry>/csdr-cloud-spatial:<pinned-tag>
+      - name: product-id
+        # UUID of the product record. It must already exist in the app.
+        value: <product-uuid>
+      - name: dataset-provenance-url
+        # Datasets have no run id in their path.
+        value: s3://<data-bucket>/datasets/<dataset-name>/0-0-1/<dataset-name>.parquet.provenance.json
+      - name: dataset-run-id
+        # Run id recorded in the dataset provenance JSON / dataset run in the app.
+        value: <dataset-run-id>
+      - name: geometry-provenance-url
+        value: s3://<data-bucket>/geometries/<geometry-name>/0-0-1/runs/<geometries-run-id>/<file>.parquet.provenance.json
+      - name: geometries-run-id
+        value: <geometries-run-id>
+      - name: exclude-geometries
+        # Comma-separated geometry UUIDs to skip (huge or irrelevant polygons). Empty for none.
+        value: ""
+      - name: target-location
+        value: s3://<data-bucket>/products/<dataset-name>-<geometry-name>/0-0-1
+      - name: indicators-to-extract
+        # {"<indicator-id>": {"indicator-name": "<variable>", "indicator-value": <class value>}}
+        # indicator-name must equal the STAC asset key (the variable odc.stac.load produces).
+        value: '{"<indicator-id>": {"indicator-name": "<asset-key>", "indicator-value": 1}}'
+      - name: indicator-path-name
+        # Must equal indicator-name above.
+        value: <asset-key>
+      - name: years
+        # Comma-separated years that exist in the dataset.
+        value: "2020,2024"
+      - name: load-kwargs
+        # Keyword arguments for odc.stac.load.
+        value: '{"resolution": 10, "crs": "epsg:6933", "chunks": {"x": 4096, "y": 4096}}'
+      - name: process-geometry-memory
+        # Base memory unit for process-geometry. Attempts use 1x, 8x, 32x of it.
+        value: "1"
+      - name: overwrite
+        value: --no-overwrite
+      - name: workflow-dag-simple
+        # The three *_PLACEHOLDER tokens are replaced with run ids by the engine's provenance step.
+        value: '{"description": "Intersect <dataset-name> with <geometry-name>.", "inputs": [{"description": "<dataset-name>", "type": "dataset", "run_id": "DATASET_RUN_ID_PLACEHOLDER"}, {"description": "<geometry-name>", "type": "geometry", "run_id": "GEOMETRY_RUN_ID_PLACEHOLDER"}], "methods": ["Intersect and summarise (per geometry, per year)"], "outputs": ["<dataset-name> per <geometry-name> product"], "indicators": [{"description": "<indicator description>", "indicator_id": "<indicator-id>", "product_run_id": "PRODUCT_RUN_ID_PLACEHOLDER"}]}'
+
+  templates:
+    - name: workflow-entrypoint
+      steps:
+        - - name: call-products-engine
+            templateRef:
+              name: products-<dataset-name>
+              template: workflow-entrypoint
+            arguments:
+              parameters:
+                - name: image
+                  value: "{{ workflow.parameters.image }}"
+                - name: product-id
+                  value: "{{ workflow.parameters.product-id }}"
+                - name: dataset-provenance-url
+                  value: "{{ workflow.parameters.dataset-provenance-url }}"
+                - name: dataset-run-id
+                  value: "{{ workflow.parameters.dataset-run-id }}"
+                - name: geometry-provenance-url
+                  value: "{{ workflow.parameters.geometry-provenance-url }}"
+                - name: geometries-run-id
+                  value: "{{ workflow.parameters.geometries-run-id }}"
+                - name: exclude-geometries
+                  value: "{{ workflow.parameters.exclude-geometries }}"
+                - name: target-location
+                  value: "{{ workflow.parameters.target-location }}"
+                - name: indicators-to-extract
+                  value: "{{ workflow.parameters.indicators-to-extract }}"
+                - name: indicator-path-name
+                  value: "{{ workflow.parameters.indicator-path-name }}"
+                - name: years
+                  value: "{{ workflow.parameters.years }}"
+                - name: load-kwargs
+                  value: "{{ workflow.parameters.load-kwargs }}"
+                - name: process-geometry-memory
+                  value: "{{ workflow.parameters.process-geometry-memory }}"
+                - name: overwrite
+                  value: "{{ workflow.parameters.overwrite }}"
+                - name: workflow-dag-simple
+                  value: "{{ workflow.parameters.workflow-dag-simple }}"

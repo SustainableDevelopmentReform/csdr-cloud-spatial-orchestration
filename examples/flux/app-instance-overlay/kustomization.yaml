@@ -1,0 +1,30 @@
+# Per-environment overlay for one web-app instance: apps/<env>/<instance>/ in the Flux repo.
+# In the Flux repo the resource path is ../../base/<instance>; here it points at the example base.
+#
+# List this directory explicitly in apps/<env>/kustomization.yaml. Without that file Flux
+# generates one that includes EVERY subdirectory, so any new directory deploys silently.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: <instance>-web-app-ns
+resources:
+  - ../app-instance
+images:
+  # Pin by digest. Promotion = one reviewed change to this line.
+  - name: <registry>/csdr-cloud-spatial-app
+    digest: sha256:<digest>
+patches:
+  - path: deployment-patch.yaml
+  # Hostname in the Ingress rule, the TLS block and the external-dns annotation.
+  - target:
+      kind: Ingress
+      name: <instance>-web-app
+    patch: |-
+      - op: replace
+        path: /spec/rules/0/host
+        value: <app-host>
+      - op: replace
+        path: /spec/tls/0/hosts/0
+        value: <app-host>
+      - op: replace
+        path: /metadata/annotations/external-dns.alpha.kubernetes.io~1hostname
+        value: <app-host>

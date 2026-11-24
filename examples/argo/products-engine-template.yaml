@@ -1,0 +1,339 @@
+# Products engine WorkflowTemplate: one per dataset family (products-<dataset>).
+#
+# create-run-id -> list-geometries-years -> process-geometry (fan-out, one pod per
+# (geometry, year), retry-escalated memory) -> consolidate -> provenance.
+#
+# Normally called from a thin product-<dataset>-<geometry> wrapper (product-wrapper-template.yaml)
+# through templateRef. When called that way, Argo copies only the `templates` below into the
+# wrapper's Workflow:
+# - every {{ workflow.parameters.X }} resolves against the WRAPPER's spec.arguments, so the wrapper
+#   must declare every parameter named here;
+# - spec-level fields (serviceAccountName, podGC, ttlStrategy, podMetadata, nodeSelector,
+#   parallelism) come from the WRAPPER. The values here apply only when the engine is submitted
+#   directly.
+# The `arguments` defaults below are therefore only for direct submission and testing.
+#
+# Toolkit commands checked against csdr-cloud-spatial@f6cda09 (2026-11).
+# Replace every <placeholder>. See README.md in this directory.
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: products-<dataset-name>
+  namespace: argo
+spec:
+  entrypoint: workflow-entrypoint
+  serviceAccountName: argo-workflow-sa
+  podGC:
+    strategy: OnPodSuccess # keep failed pods so their logs and events can be inspected
+  ttlStrategy:
+    secondsAfterCompletion: 86400
+  podMetadata:
+    annotations:
+      karpenter.sh/do-not-disrupt: "true"
+  nodeSelector:
+    karpenter.sh/capacity-type: spot
+  parallelism: 32 # maximum concurrent pods in the Workflow
+  arguments:
+    parameters:
+      - name: image
+        value: <registry>/csdr-cloud-spatial:<pinned-tag>
+      - name: product-id
+        value: <product-uuid>
+      - name: geometry-provenance-url
+        value: s3://<data-bucket>/geometries/<geometry-name>/0-0-1/runs/<geometries-run-id>/<file>.parquet.provenance.json
+      - name: exclude-geometries
+        value: ""
+      - name: dataset-provenance-url
+        value: s3://<data-bucket>/datasets/<dataset-name>/0-0-1/<dataset-name>.parquet.provenance.json
+      - name: target-location
+        value: s3://<data-bucket>/products/<dataset-name>-<geometry-name>/0-0-1
+      - name: indicators-to-extract
+        value: '{"<indicator-id>": {"indicator-name": "<asset-key>", "indicator-value": 1}}'
+      - name: indicator-path-name
+        value: <asset-key>
+      - name: years
+        value: "2020"
+      - name: dataset-run-id
+        value: <dataset-run-id>
+      - name: geometries-run-id
+        value: <geometries-run-id>
+      - name: load-kwargs
+        value: '{"resolution": 10, "crs": "epsg:6933", "chunks": {"x": 4096, "y": 4096}}'
+      - name: process-geometry-memory
+        value: "1"
+      - name: overwrite
+        value: --no-overwrite
+      - name: workflow-dag-simple
+        value: '{"description": "Intersect <dataset-name> with <geometry-name>.", "inputs": [{"description": "<dataset-name>", "type": "dataset", "run_id": "DATASET_RUN_ID_PLACEHOLDER"}, {"description": "<geometry-name>", "type": "geometry", "run_id": "GEOMETRY_RUN_ID_PLACEHOLDER"}], "methods": ["Intersect and summarise (per geometry, per year)"], "outputs": ["<dataset-name> per <geometry-name> product"], "indicators": [{"description": "<indicator description>", "indicator_id": "<indicator-id>", "product_run_id": "PRODUCT_RUN_ID_PLACEHOLDER"}]}'
+
+  templates:
+    - name: workflow-entrypoint
+      dag:
+        tasks:
+          - name: create-run-id
+            template: create-run-id
+
+          - name: list-geometries-years
+            depends: create-run-id.Succeeded
+            template: list-geometries-years
+
+          # One pod per (geometry, year). See "Recommended improvements" in
+          # docs/30-processing/workflow-templates.md before using this on large boundary sets.
+          - name: process-geometry
+            depends: list-geometries-years.Succeeded
+            template: process-geometry
+            withParam: "{{ tasks.list-geometries-years.outputs.parameters.geometries-years }}"
+            arguments:
+              parameters:
+                - name: run-id
+                  value: "{{ tasks.create-run-id.outputs.parameters.run-id }}"
+                - name: target-location
+                  value: "{{ workflow.parameters.target-location }}/runs/{{ tasks.create-run-id.outputs.parameters.run-id }}"
+                - name: geometry-id
+                  value: "{{ item.id }}"
+                - name: datetime-string-match
+                  value: "{{ item.year }}"
+                # Must be an input parameter: the retry expressions below cannot read
+                # workflow parameters reliably.
+                - name: process-geometry-memory
+                  value: "{{ workflow.parameters.process-geometry-memory }}"
+
+          - name: consolidate
+            depends: process-geometry.Succeeded
+            template: consolidate
+            arguments:
+              parameters:
+                - name: location
+                  value: "{{ workflow.parameters.target-location }}/runs/{{ tasks.create-run-id.outputs.parameters.run-id }}"
+
+          - name: provenance
+            depends: consolidate.Succeeded
+            template: provenance
+            arguments:
+              parameters:
+                - name: run-id
+                  value: "{{ tasks.create-run-id.outputs.parameters.run-id }}"
+                - name: product-url
+                  value: "{{ workflow.parameters.target-location }}/runs/{{ tasks.create-run-id.outputs.parameters.run-id }}/{{ workflow.parameters.indicator-path-name }}/{{ workflow.parameters.product-id }}.parquet"
+                # consolidate writes two step records: a summary of the process-geometry fan-out
+                # (step-0000) and the consolidation itself (step-0001).
+                - name: workflow-dag
+                  value: "[{{ tasks.consolidate.outputs.parameters.provenance-step-0 }}, {{ tasks.consolidate.outputs.parameters.provenance-step-1 }}]"
+
+    - name: create-run-id
+      container:
+        image: "{{ workflow.parameters.image }}"
+        imagePullPolicy: IfNotPresent
+        command: [csdr]
+        args: [helpers, create-run-id]
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            memory: 256Mi
+      outputs:
+        parameters:
+          - name: run-id
+            valueFrom:
+              path: /tmp/run_id.txt
+
+    - name: list-geometries-years
+      container:
+        image: "{{ workflow.parameters.image }}"
+        imagePullPolicy: IfNotPresent
+        command: [csdr]
+        args:
+          - products
+          - list-geometries-years
+          - --geometry-provenance-url
+          - "{{ workflow.parameters.geometry-provenance-url }}"
+          - --exclude-ids
+          - "{{ workflow.parameters.exclude-geometries }}"
+          - --years
+          - "{{ workflow.parameters.years }}"
+          - --out-file
+          - /tmp/geometries-years.json
+        resources:
+          requests:
+            cpu: 500m
+            memory: 512Mi
+          limits:
+            memory: 1Gi
+      outputs:
+        parameters:
+          # JSON list of {"id": <geometry-uuid>, "year": <year>}
+          - name: geometries-years
+            valueFrom:
+              path: /tmp/geometries-years.json
+
+    - name: process-geometry
+      inputs:
+        parameters:
+          - name: run-id
+          - name: target-location
+          - name: geometry-id
+          - name: datetime-string-match
+          - name: process-geometry-memory
+      # Retries escalate memory, NOT this deadline. Size it to the largest geometry.
+      activeDeadlineSeconds: 1500
+      retryStrategy:
+        limit: 3
+        retryPolicy: Always # also retries spot interruptions and evictions
+        backoff:
+          duration: 1s
+          maxDuration: 2h # must exceed (limit + 1) x activeDeadlineSeconds
+      # Attempt 1: 1x, attempt 2: 8x, attempts 3-4: 32x the base memory.
+      # request = factor x base x 2 Gi, limit = factor x base x 4 Gi.
+      # With base 1: 2/4 Gi, 16/32 Gi, 64/128 Gi. The largest limit must fit the largest node
+      # Karpenter can launch, or the last retry never schedules.
+      podSpecPatch: |
+        containers:
+          - name: main
+            resources:
+              requests:
+                memory: "{{= (asInt(retries) == 0 ? 1 : asInt(retries) == 1 ? 8 : 32) * asInt(inputs.parameters['process-geometry-memory']) * 2 }}Gi"
+                cpu: 4
+                ephemeral-storage: 4Gi
+              limits:
+                memory: "{{= (asInt(retries) == 0 ? 1 : asInt(retries) == 1 ? 8 : 32) * asInt(inputs.parameters['process-geometry-memory']) * 4 }}Gi"
+                cpu: 6
+      container:
+        image: "{{ workflow.parameters.image }}"
+        imagePullPolicy: IfNotPresent
+        command: [csdr]
+        args:
+          - products
+          - process-geometry
+          - --geometry-id
+          - "{{ inputs.parameters.geometry-id }}"
+          - --product-id
+          - "{{ workflow.parameters.product-id }}"
+          - --run-id
+          - "{{ inputs.parameters.run-id }}"
+          - --geometry-provenance-url
+          - "{{ workflow.parameters.geometry-provenance-url }}"
+          - --dataset-provenance-url
+          - "{{ workflow.parameters.dataset-provenance-url }}"
+          - --target-location
+          - "{{ inputs.parameters.target-location }}"
+          - --indicators-to-extract
+          - "{{ workflow.parameters.indicators-to-extract }}"
+          - --datetime-string-match
+          - "{{ inputs.parameters.datetime-string-match }}"
+          - --load-kwargs
+          - "{{ workflow.parameters.load-kwargs }}"
+          - "{{ workflow.parameters.overwrite }}"
+          - --use-dask
+          - --dask-opts
+          # Keep this on ONE line with the strip indicator (>-). A trailing newline here ends up
+          # inside memory_limit and Dask fails with "could not convert string to float: '8GB\n'".
+          - >-
+            {"n_workers": 2, "threads_per_worker": 4, "memory_limit": "{{= (asInt(retries) == 0 ? 1 : asInt(retries) == 1 ? 8 : 32) * asInt(inputs.parameters['process-geometry-memory']) }}GB"}
+        env:
+          # Network resilience for GDAL/rasterio reads of remote COGs.
+          - name: GDAL_HTTP_TIMEOUT
+            value: "600"
+          - name: GDAL_HTTP_CONNECTTIMEOUT
+            value: "120"
+          - name: GDAL_HTTP_MAX_RETRY
+            value: "10"
+          - name: GDAL_HTTP_RETRY_DELAY
+            value: "2"
+          - name: CPL_CURL_MAX_RETRY
+            value: "10"
+          - name: CPL_CURL_RETRY_DELAY
+            value: "2"
+          - name: CPL_CURL_DNS_CACHE_TIMEOUT
+            value: "3600"
+          - name: CPL_CURL_GZIP
+            value: "YES"
+          - name: GDAL_DISABLE_READDIR_ON_OPEN
+            value: EMPTY_DIR
+          - name: RES_OPTIONS
+            value: "timeout:30 attempts:5 rotate single-request-reopen"
+
+    - name: consolidate
+      inputs:
+        parameters:
+          - name: location
+      outputs:
+        parameters:
+          - name: provenance-step-0
+            valueFrom:
+              path: /tmp/provenance-steps/step-0000.json
+          - name: provenance-step-1
+            valueFrom:
+              path: /tmp/provenance-steps/step-0001.json
+      container:
+        image: "{{ workflow.parameters.image }}"
+        imagePullPolicy: IfNotPresent
+        command: [csdr]
+        args:
+          - products
+          - consolidate
+          - --product-id
+          - "{{ workflow.parameters.product-id }}"
+          - --location
+          - "{{ inputs.parameters.location }}"
+          - --geometry-provenance-url
+          - "{{ workflow.parameters.geometry-provenance-url }}"
+          - --dataset-provenance-url
+          - "{{ workflow.parameters.dataset-provenance-url }}"
+          - --indicator-name
+          # Must equal indicator-name in indicators-to-extract, or consolidate finds no files.
+          - "{{ workflow.parameters.indicator-path-name }}"
+        resources:
+          requests:
+            cpu: "1"
+            memory: 1Gi
+          limits:
+            memory: 2Gi
+
+    - name: provenance
+      inputs:
+        parameters:
+          - name: run-id
+          - name: product-url
+          - name: workflow-dag
+      container:
+        image: "{{ workflow.parameters.image }}"
+        imagePullPolicy: IfNotPresent
+        command: [csdr]
+        args:
+          - provenance
+          - product
+          - --product-id
+          - "{{ workflow.parameters.product-id }}"
+          - --product-url
+          - "{{ inputs.parameters.product-url }}"
+          - --run-id
+          - "{{ inputs.parameters.run-id }}"
+          - --geometries-run-id
+          - "{{ workflow.parameters.geometries-run-id }}"
+          - --dataset-run-id
+          - "{{ workflow.parameters.dataset-run-id }}"
+          - "{{ workflow.parameters.overwrite }}"
+          - --post-to-database
+          - --workflow-dag
+          - "{{ inputs.parameters.workflow-dag }}"
+          - --workflow-dag-simple
+          # Fill the three run-id placeholders in workflow-dag-simple.
+          - "{{= sprig.replace('DATASET_RUN_ID_PLACEHOLDER', workflow.parameters['dataset-run-id'], sprig.replace('GEOMETRY_RUN_ID_PLACEHOLDER', workflow.parameters['geometries-run-id'], sprig.replace('PRODUCT_RUN_ID_PLACEHOLDER', inputs.parameters['run-id'], workflow.parameters['workflow-dag-simple']))) }}"
+        env:
+          - name: CSDR_API_HOSTNAME
+            valueFrom:
+              secretKeyRef:
+                name: csdr-api
+                key: csdr-api-hostname
+          - name: CSDR_API_KEY
+            valueFrom:
+              secretKeyRef:
+                name: csdr-api
+                key: csdr-api-key
+        resources:
+          requests:
+            cpu: 250m
+            memory: 512Mi
+          limits:
+            memory: 1Gi

@@ -1,0 +1,11 @@
+# Base for ONE web-app instance: apps/base/<instance>/ in the Flux repo.
+# The namespace, the ServiceAccount <instance>-web-app-sa (IRSA to the report bucket) and the Secret
+# <instance>-web-app-secret are created by Terraform before Flux applies this. They are not
+# declared here.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: <instance>-web-app-ns
+resources:
+  - deployment.yaml
+  - service.yaml
+  - ingress.yaml

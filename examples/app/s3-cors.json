@@ -1,0 +1,26 @@
+{
+  "CORSRules": [
+    {
+      "AllowedOrigins": [
+        "https://<app-host>",
+        "http://localhost:3000"
+      ],
+      "AllowedMethods": [
+        "GET",
+        "HEAD"
+      ],
+      "AllowedHeaders": [
+        "Range",
+        "If-Match",
+        "If-None-Match"
+      ],
+      "ExposeHeaders": [
+        "ETag",
+        "Content-Range",
+        "Content-Length",
+        "Accept-Ranges"
+      ],
+      "MaxAgeSeconds": 3000
+    }
+  ]
+}

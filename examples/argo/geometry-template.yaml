@@ -1,0 +1,225 @@
+# Geometry (boundary set) WorkflowTemplate.
+#
+# create-run-id -> cache (download the source zip) -> convert (zipped shapefile to GeoParquet and
+# PMTiles under runs/<run-id>/) -> provenance (write provenance JSON, register the geometry run and
+# post the individual geometry outputs to the app).
+#
+# Toolkit commands checked against csdr-cloud-spatial@f6cda09 (2026-11):
+# - `csdr eez cache` downloads any zip URL into --target-location keeping its file name. Families
+#   with their own cache logic have their own sub-command (acsc2, cwa, aus-states).
+# - `csdr convert zip-to-parquet` names the output after the shapefile:
+#   <dir>/<file>.shp -> <target-location>/<file>.parquet (+ <file>.pmtiles with --create-pmtiles).
+#
+# Replace every <placeholder>. See README.md in this directory.
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: geometry-<geometry-name>
+  namespace: argo
+spec:
+  entrypoint: workflow-entrypoint
+  serviceAccountName: argo-workflow-sa
+  podGC:
+    strategy: OnWorkflowCompletion
+  ttlStrategy:
+    secondsAfterCompletion: 86400
+  podMetadata:
+    annotations:
+      karpenter.sh/do-not-disrupt: "true"
+  nodeSelector:
+    karpenter.sh/capacity-type: spot
+  arguments:
+    parameters:
+      - name: image
+        value: <registry>/csdr-cloud-spatial:<pinned-tag>
+      - name: geometry-id
+        # UUID of the geometries record. It must already exist in the app.
+        value: <geometry-uuid>
+      - name: source-url
+        value: https://<source-host>/<path>/<file>.zip
+      - name: source-metadata-url
+        value: https://<source-host>/<metadata-page>
+      - name: target-location
+        value: s3://<data-bucket>/geometries/<geometry-name>/0-0-1
+      - name: zip-file-name
+        # File name of the cached zip, i.e. the last path element of source-url.
+        value: <file>.zip
+      - name: internal-shapefile
+        # Path of the shapefile inside the zip.
+        value: <dir>/<file>.shp
+      - name: output-stem
+        # Shapefile name without .shp. Used to build the parquet and PMTiles URLs.
+        value: <file>
+      - name: name-field
+        # Attribute used as the display name of each geometry.
+        value: <NAME_FIELD>
+      - name: overwrite
+        value: --no-overwrite
+      - name: workflow-dag-simple
+        value: '{"description": "Prepare the <geometry-name> boundaries.", "inputs": ["<geometry-name> zipped shapefile"], "methods": ["Convert zipped shapefile and write to database"], "outputs": ["GeoParquet", "PMTiles", "Database records"]}'
+
+  templates:
+    - name: workflow-entrypoint
+      dag:
+        tasks:
+          - name: create-run-id
+            template: create-run-id
+
+          - name: cache
+            depends: create-run-id.Succeeded
+            template: cache
+
+          - name: convert
+            depends: cache.Succeeded
+            template: convert
+            arguments:
+              parameters:
+                - name: run-location
+                  value: "{{ workflow.parameters.target-location }}/runs/{{ tasks.create-run-id.outputs.parameters.run-id }}"
+
+          - name: provenance
+            depends: convert.Succeeded
+            template: provenance
+            arguments:
+              parameters:
+                - name: run-id
+                  value: "{{ tasks.create-run-id.outputs.parameters.run-id }}"
+                - name: geometry-url
+                  value: "{{ workflow.parameters.target-location }}/runs/{{ tasks.create-run-id.outputs.parameters.run-id }}/{{ workflow.parameters.output-stem }}.parquet"
+                - name: pmtiles-url
+                  value: "{{ workflow.parameters.target-location }}/runs/{{ tasks.create-run-id.outputs.parameters.run-id }}/{{ workflow.parameters.output-stem }}.pmtiles"
+                - name: workflow-dag
+                  value: "[{{ tasks.cache.outputs.parameters.provenance-step }}, {{ tasks.convert.outputs.parameters.provenance-step }}]"
+
+    - name: create-run-id
+      # Writes a new UUID to /tmp/run_id.txt. Set requests even on tiny steps.
+      container:
+        image: "{{ workflow.parameters.image }}"
+        imagePullPolicy: IfNotPresent
+        command: [csdr]
+        args: [helpers, create-run-id]
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            memory: 256Mi
+      outputs:
+        parameters:
+          - name: run-id
+            valueFrom:
+              path: /tmp/run_id.txt
+
+    - name: cache
+      outputs:
+        parameters:
+          - name: provenance-step
+            valueFrom:
+              path: /tmp/provenance-steps/step-0000.json
+      container:
+        image: "{{ workflow.parameters.image }}"
+        imagePullPolicy: IfNotPresent
+        command: [csdr]
+        args:
+          - eez
+          - cache
+          - --source-url
+          - "{{ workflow.parameters.source-url }}"
+          - --target-location
+          - "{{ workflow.parameters.target-location }}/raw"
+          - "{{ workflow.parameters.overwrite }}"
+        resources:
+          requests:
+            cpu: "1"
+            memory: 512Mi
+          limits:
+            memory: 1Gi
+
+    - name: convert
+      inputs:
+        parameters:
+          - name: run-location
+      outputs:
+        parameters:
+          - name: provenance-step
+            valueFrom:
+              path: /tmp/provenance-steps/step-0000.json
+      container:
+        image: "{{ workflow.parameters.image }}"
+        imagePullPolicy: IfNotPresent
+        command: [csdr]
+        args:
+          - convert
+          - zip-to-parquet
+          - --source-zip-location
+          - "{{ workflow.parameters.target-location }}/raw/{{ workflow.parameters.zip-file-name }}"
+          - --source-internal-path-name
+          - "{{ workflow.parameters.internal-shapefile }}"
+          - --target-location
+          - "{{ inputs.parameters.run-location }}"
+          - --name-field
+          - "{{ workflow.parameters.name-field }}"
+          - "{{ workflow.parameters.overwrite }}"
+          - --create-pmtiles
+        resources:
+          requests:
+            cpu: "1"
+            # The whole zip is read into memory. Size this to the zip plus the decoded features.
+            memory: 2Gi
+          limits:
+            memory: 4Gi
+
+    - name: provenance
+      inputs:
+        parameters:
+          - name: run-id
+          - name: geometry-url
+          - name: pmtiles-url
+          - name: workflow-dag
+      container:
+        image: "{{ workflow.parameters.image }}"
+        imagePullPolicy: IfNotPresent
+        command: [csdr]
+        args:
+          - provenance
+          - geometry
+          - --id
+          - "{{ workflow.parameters.geometry-id }}"
+          - --run-id
+          - "{{ inputs.parameters.run-id }}"
+          - --geometry-url
+          - "{{ inputs.parameters.geometry-url }}"
+          - --pmtiles-url
+          - "{{ inputs.parameters.pmtiles-url }}"
+          - --geometry-type
+          - geoparquet
+          - --source-metadata-url
+          - "{{ workflow.parameters.source-metadata-url }}"
+          - --source-url
+          - "{{ workflow.parameters.source-url }}"
+          - "{{ workflow.parameters.overwrite }}"
+          - --batch-size=50
+          - --post-to-database
+          - --post-geometry-outputs # register every geometry so products can reference them
+          - --post-geometry-in-bulk
+          - --workflow-dag
+          - "{{ inputs.parameters.workflow-dag }}"
+          - --workflow-dag-simple
+          - "{{ workflow.parameters.workflow-dag-simple }}"
+        env:
+          - name: CSDR_API_HOSTNAME
+            valueFrom:
+              secretKeyRef:
+                name: csdr-api
+                key: csdr-api-hostname
+          - name: CSDR_API_KEY
+            valueFrom:
+              secretKeyRef:
+                name: csdr-api
+                key: csdr-api-key
+        resources:
+          requests:
+            cpu: "1"
+            memory: 1Gi
+          limits:
+            memory: 2Gi

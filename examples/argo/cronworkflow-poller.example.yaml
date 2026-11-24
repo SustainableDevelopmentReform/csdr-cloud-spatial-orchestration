@@ -1,0 +1,111 @@
+# Queue polling: the pattern NOT to use, and the recommended alternative.
+#
+# Read docs/30-processing/compute-placement.md for the decision rules and the measured cost of the
+# anti-pattern. Summary: a derived project deployment ran a CronWorkflow every one to two minutes
+# that started a pod to ask the app "is there queued work?". Almost every pod found nothing,
+# each one pulled a large image onto a node, and the pods caused most node launches and all of the
+# infrastructure failures in that period. The scheduler was being used as a queue.
+#
+# +----------------------------------------------+---------------------------------------------+
+# | NOT RECOMMENDED: CronWorkflow, pod per poll  | RECOMMENDED: one long-running poller        |
+# +----------------------------------------------+---------------------------------------------+
+# | ~720-1,440 pods a day per queue, mostly no-op | 1 pod, restarted only on failure            |
+# | image pull + scheduling on every poll         | image pulled once                           |
+# | spot node churn, DiskPressure, deadlines      | fits next to the app on an existing node    |
+# | Argo controller and log archive load          | plain Deployment, no Argo objects           |
+# | latency = schedule interval + pod start       | latency = poll interval                     |
+# +----------------------------------------------+---------------------------------------------+
+#
+# Alternatives that are also fine: the app submits an Argo Workflow only when it enqueues work
+# (Argo Server API or an Argo Events webhook), or the app runs small jobs in-process.
+#
+# <worker-cli> is a placeholder. The public toolkit (csdr-cloud-spatial@f6cda09, checked 2026-11)
+# does not ship a queue worker command. A worker must loop "claim one item -> process -> report ->
+# sleep --poll-seconds" until stopped.
+#
+# ------------------------------------------------------------------------------------------------
+# NOT RECOMMENDED. Shown so it can be recognised. suspend: true so that applying it does nothing.
+# ------------------------------------------------------------------------------------------------
+apiVersion: argoproj.io/v1alpha1
+kind: CronWorkflow
+metadata:
+  name: <proj>-queue-poll-not-recommended
+  namespace: argo
+spec:
+  schedules:
+    - "*/1 * * * *" # one pod every minute, whether or not there is work
+  concurrencyPolicy: Forbid
+  suspend: true
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  workflowSpec:
+    entrypoint: poll-once
+    serviceAccountName: <proj>-worker
+    podGC:
+      strategy: OnWorkflowCompletion
+    activeDeadlineSeconds: 240 # was mostly spent pulling the image onto a cold node
+    templates:
+      - name: poll-once
+        container:
+          image: <registry>/<worker-image>:<pinned-tag>
+          command: [<worker-cli>, worker, --poll-seconds, "0"] # 0 = claim at most one item, then exit
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+---
+# ------------------------------------------------------------------------------------------------
+# RECOMMENDED: a long-running poller Deployment.
+# ------------------------------------------------------------------------------------------------
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: <proj>-worker
+  namespace: <proj>-workers
+  # No IRSA annotation unless the worker itself must read or write object storage.
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: <proj>-queue-worker
+  namespace: <proj>-workers
+spec:
+  replicas: 1 # scale out only if one poller cannot keep up; claims must be atomic in the app
+  strategy:
+    type: Recreate # never two pollers during a rollout unless claiming is safe for concurrency
+  selector:
+    matchLabels:
+      app: <proj>-queue-worker
+  template:
+    metadata:
+      labels:
+        app: <proj>-queue-worker
+    spec:
+      serviceAccountName: <proj>-worker
+      automountServiceAccountToken: false
+      nodeSelector:
+        karpenter.sh/capacity-type: on-demand # long-lived and tiny: keep it off spot churn
+      containers:
+        - name: worker
+          image: <registry>/<worker-image>@sha256:<digest> # pin by digest
+          imagePullPolicy: IfNotPresent
+          command: [<worker-cli>, worker, --poll-seconds, "30"]
+          env:
+            - name: CSDR_API_HOSTNAME
+              value: https://<app-host>
+            - name: CSDR_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: <proj>-worker-key # a key scoped to the worker's claim/report routes only
+                  key: csdr-api-key
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]

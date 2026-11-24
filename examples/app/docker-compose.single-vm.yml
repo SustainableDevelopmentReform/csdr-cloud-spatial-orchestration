@@ -1,0 +1,104 @@
+# Single VM: csdr-cloud-spatial-app single-file image behind Caddy with automatic HTTPS.
+#
+# Guide: docs/20-deployment/single-vm.md. Contract: docs/10-components/web-app.md.
+# Files next to this one: Caddyfile, app.env (copy of app.env.example, filled in, chmod 600).
+#
+# Usage:
+#   docker compose -f docker-compose.single-vm.yml --profile tools run --rm migrate   # every release, before up
+#   docker compose -f docker-compose.single-vm.yml up -d
+#   docker compose -f docker-compose.single-vm.yml --profile tools run --rm seed      # once, non-production only
+# With the bundled database add --profile local-db to every command and set DATABASE_HOST=db,
+# DATABASE_SSL_MODE=disable in app.env.
+
+name: sdf-app
+
+services:
+  app:
+    # Immutable release tag only; no latest is published.
+    image: "<ecr-registry>/<repo>:vX.Y.Z"
+    restart: unless-stopped
+    env_file:
+      - app.env
+    # Ports are not published to the host: only Caddy (same network) reaches 3000 and 4000.
+    # To let a toolkit on this VM use http://localhost:4000, add: ports: ["127.0.0.1:4000:4000"]
+    expose:
+      - "3000"
+      - "4000"
+    # Chromium renders report PDFs inside this container.
+    shm_size: "512mb"
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://localhost:4000/api/v0/readiness').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  caddy:
+    image: "caddy:2.8"
+    restart: unless-stopped
+    depends_on:
+      - app
+    environment:
+      # Public hostname; its DNS A/AAAA record must point at this VM for the ACME challenge.
+      APP_HOST: "<app-host>"
+      # Contact address for the ACME account (Let's Encrypt).
+      ACME_EMAIL: "<ops-email>@<domain>"
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+  # One-off: database migrations. Run before every `up` of a new image tag.
+  migrate:
+    image: "<ecr-registry>/<repo>:vX.Y.Z"
+    profiles: ["tools"]
+    env_file:
+      - app.env
+    command: ["sh", "-c", "cd /app/backend/migrate && node index.js"]
+    restart: "no"
+
+  # One-off: sample organization, super admin and demo data. Needs INITIAL_USER_* in app.env.
+  seed:
+    image: "<ecr-registry>/<repo>:vX.Y.Z"
+    profiles: ["tools"]
+    env_file:
+      - app.env
+    command: ["sh", "-c", "cd /app/backend/seed && node index.js"]
+    restart: "no"
+
+  # Optional PostGIS on the same VM. Prefer a managed database with backups for production.
+  db:
+    image: "postgis/postgis:17-3.5"
+    profiles: ["local-db"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: "<db-user>"
+      POSTGRES_DB: "<db-name>"
+      # Must equal DATABASE_PASSWORD in app.env. Put POSTGRES_PASSWORD=... in a .env file next to
+      # this file (compose reads it for interpolation). Postgres refuses to start if it is empty.
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-}"
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  caddy_data:
+  caddy_config:
+  db_data:

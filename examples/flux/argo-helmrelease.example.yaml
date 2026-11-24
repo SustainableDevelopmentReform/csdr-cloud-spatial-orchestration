@@ -1,0 +1,124 @@
+# Argo Workflows install: apps/base/argo/ (+ apps/<env>/argo/ patch) in the Flux repo.
+#
+# Assumes Terraform has created, in namespace argo:
+# - Secret argo-values (key values.yaml): SSO and artifact repository values (sample below)
+# - Secret argo-client-secret: OIDC client id and secret, referenced from argo-values
+# - Secret argo (keys username, password): the Postgres user for workflow persistence
+# - ServiceAccount argo-workflow-sa: IRSA role with read/write on <data-bucket> and on the
+#   artifact (log) bucket
+# - the database `argo` on the shared Postgres server (once/create-app-db.workflow.yaml can create it)
+#
+# Chart version checked in the reference deployment 2026-11: argo-workflows 0.46.1
+# (controller v3.7.4). Pin exactly and upgrade deliberately.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: argo-repository
+  namespace: argo
+spec:
+  interval: 2h
+  url: https://argoproj.github.io/argo-helm
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: argo-workflows
+  namespace: argo
+spec:
+  releaseName: argo-workflows
+  interval: 10m
+  chart:
+    spec:
+      chart: argo-workflows
+      version: "0.46.1"
+      sourceRef:
+        kind: HelmRepository
+        name: argo-repository
+  install:
+    remediation:
+      retries: 3
+  upgrade:
+    remediation:
+      retries: 3
+  # Environment-specific and secret values (SSO, artifact repository). Merged before `values`.
+  valuesFrom:
+    - kind: Secret
+      name: argo-values
+      valuesKey: values.yaml
+      optional: false
+  values:
+    singleNamespace: true # controller and server only watch namespace argo
+    workflow:
+      serviceAccount:
+        create: false # Terraform creates it with the IRSA annotation
+        name: argo-workflow-sa
+      rbac:
+        create: true # executor permissions for argo-workflow-sa
+    controller:
+      persistence:
+        archive: true # keep completed workflows in Postgres after ttlStrategy deletes them
+        archiveTTL: 180d
+        postgresql:
+          host: db-endpoint.db.svc.cluster.local
+          port: 5432
+          database: argo
+          tableName: workflows
+          userNameSecret:
+            name: argo
+            key: username
+          passwordSecret:
+            name: argo
+            key: password
+          ssl: true
+          sslMode: require
+      # Defaults applied to every Workflow that does not set them.
+      workflowDefaults:
+        spec:
+          ttlStrategy:
+            secondsAfterCompletion: 86400
+          podGC:
+            strategy: OnPodSuccess
+    server:
+      extraArgs:
+        - --auth-mode=sso
+      logging:
+        level: info # do not leave debug / glog 9 on after troubleshooting
+        globallevel: "0"
+      serviceAccount:
+        create: true
+        name: argo-server-sa
+      ingress:
+        enabled: true
+        ingressClassName: nginx
+        annotations:
+          cert-manager.io/cluster-issuer: letsencrypt-production
+          external-dns.alpha.kubernetes.io/hostname: argo.<env>.<domain>
+        hosts:
+          - argo.<env>.<domain>
+        tls:
+          - hosts:
+              - argo.<env>.<domain>
+            secretName: argo-ingress
+#
+# Sample content of the argo-values Secret (key values.yaml). Terraform renders it; shown here
+# only so a rebuild knows the shape. Keys inside argo-client-secret are whatever Terraform writes.
+#
+#   server:
+#     sso:
+#       enabled: true
+#       issuer: https://<oidc-issuer>
+#       clientId:     {name: argo-client-secret, key: <client-id-key>}
+#       clientSecret: {name: argo-client-secret, key: <client-secret-key>}
+#       redirectUrl: https://argo.<env>.<domain>/oauth2/callback
+#       scopes: [openid, email, profile]
+#       customGroupClaimName: <groups-claim>   # e.g. cognito:groups for AWS Cognito
+#       rbac:
+#         enabled: true                        # map groups to ServiceAccounts (see rbac-rule annotations)
+#   useStaticCredentials: false                # use IRSA, not access keys, for the artifact bucket
+#   artifactRepository:
+#     archiveLogs: true                        # every pod's main.log goes to the bucket
+#     s3:
+#       bucket: <argo-artifact-bucket>
+#       endpoint: s3.amazonaws.com
+#       region: <region>
+#       useSDKCreds: true                      # credentials from the pod's IRSA role

@@ -1,0 +1,31 @@
+# clusters/<env>/flux-system/gotk-sync.yaml as written by `flux bootstrap github`.
+# Do not hand-edit the generated file. Re-run bootstrap to change the branch or path.
+#
+# One GitRepository polls ONE deploy branch. Write the branch name in the Flux repo README and keep
+# it correct: in the reference deployment the README said `main` while the cluster tracked a
+# different branch, so changes merged to `main` never deployed.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: flux-system
+  namespace: flux-system
+spec:
+  interval: 1m0s
+  ref:
+    branch: <deploy-branch>
+  secretRef:
+    name: flux-system # SSH deploy key created by bootstrap
+  url: ssh://git@github.com/<org>/<flux-repo>
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: flux-system
+  namespace: flux-system
+spec:
+  interval: 10m0s
+  path: ./clusters/<env>
+  prune: true
+  sourceRef:
+    kind: GitRepository
+    name: flux-system

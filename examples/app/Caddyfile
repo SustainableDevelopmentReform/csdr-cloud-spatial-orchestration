@@ -1,0 +1,29 @@
+# Caddy for a single-VM csdr-cloud-spatial-app.
+# APP_HOST and ACME_EMAIL come from the caddy service environment in docker-compose.single-vm.yml.
+# Caddy obtains and renews a public certificate automatically (ports 80 and 443 must be reachable).
+
+{
+	email {$ACME_EMAIL}
+}
+
+{$APP_HOST} {
+	encode zstd gzip
+
+	# API and Better Auth: keep the /api prefix (no rewrite). handle (not handle_path) preserves the path.
+	handle /api/* {
+		reverse_proxy app:4000
+	}
+
+	# Everything else: the Next.js web app.
+	handle {
+		reverse_proxy app:3000
+	}
+
+	# Caddy sets X-Forwarded-For, X-Forwarded-Proto and X-Forwarded-Host by default.
+	# The API's in-memory rate limiter (50 req/s) keys on X-Forwarded-For.
+
+	log {
+		output stdout
+		format json
+	}
+}

@@ -1,0 +1,155 @@
+# Dataset WorkflowTemplate, STAC-items variant.
+#
+# Indexes an explicit list of static STAC item JSON documents into one STAC-GeoParquet file with
+# `csdr stac index`, then writes the provenance JSON and registers the dataset run in the app with
+# `csdr provenance dataset`.
+#
+# Use this variant when the source is a static STAC catalogue (item JSON files on HTTPS or S3).
+# A STAC API search cannot crawl a static catalogue, so list the item URLs explicitly.
+# Toolkit commands checked against csdr-cloud-spatial@f6cda09 (2026-11).
+#
+# Replace every <placeholder>. See README.md in this directory and
+# docs/30-processing/workflow-templates.md.
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: dataset-<dataset-name>
+  namespace: argo
+spec:
+  entrypoint: workflow-entrypoint
+  serviceAccountName: argo-workflow-sa # IRSA: read source, read/write <data-bucket>. No AWS keys.
+  podGC:
+    strategy: OnWorkflowCompletion
+  ttlStrategy:
+    secondsAfterCompletion: 86400 # keep the Workflow object for a day; enable the archive for longer history
+  podMetadata:
+    annotations:
+      karpenter.sh/do-not-disrupt: "true" # do not consolidate a node while a step runs
+  nodeSelector:
+    karpenter.sh/capacity-type: spot
+  arguments:
+    parameters:
+      - name: image
+        # Pin a tag or a digest (<registry>/csdr-cloud-spatial@sha256:<digest>). Never `latest`.
+        value: <registry>/csdr-cloud-spatial:<pinned-tag>
+      - name: dataset-id
+        # UUID of the dataset record. It must already exist in the app.
+        value: <dataset-uuid>
+      - name: source-stac-items
+        # Comma-separated item JSON URLs (https:// or s3://).
+        value: https://<source-host>/<path>/<item-1>.json,https://<source-host>/<path>/<item-2>.json
+      - name: target-location
+        # Version lives in the prefix. Datasets do not use runs/<run-id>.
+        value: s3://<data-bucket>/datasets/<dataset-name>/0-0-1
+      - name: target-filename
+        # Output is <target-location>/<target-filename>.parquet
+        value: <dataset-name>
+      - name: asset-name
+        # Renames the item's single asset key. Downstream products load the raster variable under
+        # this name, so indicator-name in the product wrapper must equal it.
+        value: <asset-key>
+      - name: dataset-name
+        value: <Human readable dataset name>
+      - name: source-url
+        value: https://<source-host>/<download-page>
+      - name: source-metadata-url
+        value: https://<source-host>/<metadata-page>
+      - name: overwrite
+        # Passed verbatim to every csdr command: --no-overwrite or --overwrite
+        value: --no-overwrite
+      - name: workflow-dag-simple
+        # Human-readable summary shown in the app's provenance view.
+        value: '{"description": "Prepare <Human readable dataset name>.", "inputs": ["<dataset-name> STAC items"], "methods": ["Index STAC items to STAC-GeoParquet"], "outputs": ["STAC-GeoParquet on object storage"]}'
+
+  templates:
+    - name: workflow-entrypoint
+      dag:
+        tasks:
+          - name: index
+            template: index
+
+          - name: provenance
+            depends: index.Succeeded
+            template: provenance
+            arguments:
+              parameters:
+                # JSON array of the step records written by every upstream csdr step.
+                - name: workflow-dag
+                  value: "[{{ tasks.index.outputs.parameters.provenance-step }}]"
+
+    - name: index
+      outputs:
+        parameters:
+          - name: provenance-step
+            valueFrom:
+              path: /tmp/provenance-steps/step-0000.json
+      container:
+        image: "{{ workflow.parameters.image }}"
+        imagePullPolicy: IfNotPresent
+        command: [csdr]
+        args:
+          - stac
+          - index
+          - --source-stac-items
+          - "{{ workflow.parameters.source-stac-items }}"
+          - --target-location
+          - "{{ workflow.parameters.target-location }}"
+          - --target-filename
+          - "{{ workflow.parameters.target-filename }}"
+          - --asset-name
+          - "{{ workflow.parameters.asset-name }}"
+          - --dataset-name
+          - "{{ workflow.parameters.dataset-name }}"
+          - "{{ workflow.parameters.overwrite }}"
+        resources:
+          requests:
+            cpu: "1"
+            memory: 2Gi
+          limits:
+            memory: 4Gi
+
+    - name: provenance
+      inputs:
+        parameters:
+          - name: workflow-dag
+      container:
+        image: "{{ workflow.parameters.image }}"
+        imagePullPolicy: IfNotPresent
+        command: [csdr]
+        args:
+          - provenance
+          - dataset
+          - --id
+          - "{{ workflow.parameters.dataset-id }}"
+          - --dataset-url
+          - "{{ workflow.parameters.target-location }}/{{ workflow.parameters.target-filename }}.parquet"
+          - --dataset-type
+          - stac-geoparquet
+          - --source-metadata-url
+          - "{{ workflow.parameters.source-metadata-url }}"
+          - --source-url
+          - "{{ workflow.parameters.source-url }}"
+          - "{{ workflow.parameters.overwrite }}"
+          - --post-to-database
+          - --workflow-dag
+          - "{{ inputs.parameters.workflow-dag }}"
+          - --workflow-dag-simple
+          - "{{ workflow.parameters.workflow-dag-simple }}"
+        # Only provenance steps get the app API key.
+        env:
+          - name: CSDR_API_HOSTNAME
+            valueFrom:
+              secretKeyRef:
+                name: csdr-api
+                key: csdr-api-hostname
+          - name: CSDR_API_KEY
+            valueFrom:
+              secretKeyRef:
+                name: csdr-api
+                key: csdr-api-key
+        resources:
+          requests:
+            cpu: 250m
+            memory: 512Mi
+          limits:
+            memory: 1Gi

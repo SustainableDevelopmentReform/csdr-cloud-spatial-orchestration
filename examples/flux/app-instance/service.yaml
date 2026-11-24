@@ -1,0 +1,24 @@
+# Two ClusterIP Services on the same pods: one per port, so the Ingress can route by path.
+apiVersion: v1
+kind: Service
+metadata:
+  name: <instance>-web-app-frontend
+spec:
+  selector:
+    app: <instance>-web-app
+  ports:
+    - name: front-end
+      port: 3000
+      targetPort: front-end
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: <instance>-web-app-backend
+spec:
+  selector:
+    app: <instance>-web-app
+  ports:
+    - name: back-end
+      port: 4000
+      targetPort: back-end

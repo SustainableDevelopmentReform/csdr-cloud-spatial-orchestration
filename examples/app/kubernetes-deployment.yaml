@@ -1,0 +1,288 @@
+# Generic Kubernetes skeleton for the csdr-cloud-spatial-app single-file image.
+#
+# Contract: docs/10-components/web-app.md section 10 (checked 2026-11, csdr-cloud-spatial-app@580f2c2).
+# Replace every <placeholder>. Apply into one namespace: kubectl apply -n <namespace> -f this-file.yaml
+#
+# Objects:
+#   ServiceAccount sdf-app      IRSA role for the private report-PDF bucket
+#   Job sdf-app-migrate-...     runs database migrations; must complete BEFORE the Deployment rolls out
+#   Deployment sdf-app          one container, web :3000 + api :4000
+#   Service sdf-app             exposes both ports inside the cluster
+#   Ingress sdf-app             /api -> 4000 (no rewrite), / -> 3000, same host, TLS
+#
+# Secret expected (create it with your secret tooling, e.g. External Secrets; never commit values):
+#   Secret sdf-app-secrets with keys:
+#     BETTER_AUTH_SECRET   at least 32 characters (openssl rand -base64 32)
+#     DATABASE_PASSWORD    password for DATABASE_USER
+#     SMTP_USERNAME        SMTP relay username
+#     SMTP_PASSWORD        SMTP relay password
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: sdf-app
+  labels:
+    app.kubernetes.io/name: sdf-app
+  annotations:
+    # IRSA: role allowed s3:PutObject and s3:GetObject on arn:aws:s3:::<private-bucket>/reports/*
+    eks.amazonaws.com/role-arn: "arn:aws:iam::<account-id>:role/<proj>-<env>-sdf-app"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sdf-app-env
+  labels:
+    app.kubernetes.io/name: sdf-app
+data:
+  # Public origin of this instance. Used for links, the PDF print URL and the browser API base.
+  APP_URL: "https://<app-host>"
+  # Better Auth base URL. Set equal to APP_URL behind an ingress.
+  AUTH_BASE_URL: "https://<app-host>"
+  # CORS, Better Auth trusted origins and CSRF check. Comma-separated exact origins.
+  TRUSTED_ORIGINS: "https://<app-host>"
+  # Exact HTTPS origins allowed for dataPmtilesUrl. Empty rejects every PMTiles URL with 422.
+  # s3://<data-bucket>/key resolves to https://<data-bucket>.s3.amazonaws.com
+  PMTILES_ALLOWED_ORIGINS: "https://<data-bucket>.s3.amazonaws.com"
+  # Allow signed-out visitors to read public/global resources (defaults to false in production).
+  ACCESS_CONTROL_ALLOW_ANONYMOUS_PUBLIC: "true"
+  # Optional basemap style override (the dataset map ignores it in v0.3.3).
+  # MAP_STYLE_URL: "https://<style-host>/style.json"
+  # Database. Use DATABASE_URL instead of the discrete variables if you prefer.
+  DATABASE_HOST: "<db-host>"
+  DATABASE_PORT: "5432"
+  DATABASE_USER: "<db-user>"
+  DATABASE_NAME: "<db-name>"
+  # require (default in production) or verify-full with DATABASE_SSL_CA_CERT.
+  DATABASE_SSL_MODE: "require"
+  # Private bucket for published report PDFs. No static keys: the SDK uses the IRSA role.
+  S3_BUCKET_NAME: "<private-bucket>"
+  AWS_REGION: "<region>"
+  # Email: smtp sends real mail; log only writes it to stdout.
+  AUTH_EMAIL_MODE: "smtp"
+  SMTP_HOST: "<smtp-host>"
+  SMTP_PORT: "587"
+  EMAIL_SENDER: "no-reply@<domain>"
+  # Requires working SMTP; set "false" until mail is configured.
+  AUTH_REQUIRE_EMAIL_VERIFICATION: "true"
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  # Jobs are immutable: give each release its own name (e.g. suffix the image tag).
+  name: sdf-app-migrate-vx-y-z
+  labels:
+    app.kubernetes.io/name: sdf-app
+    app.kubernetes.io/component: migrate
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sdf-app
+        app.kubernetes.io/component: migrate
+    spec:
+      restartPolicy: Never
+      serviceAccountName: sdf-app
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+      containers:
+        - name: migrate
+          image: "<ecr-registry>/<repo>:vX.Y.Z"
+          # The working directory matters: migrationsFolder is the relative path ./drizzle.
+          command: ["sh", "-c", "cd /app/backend/migrate && node index.js"]
+          envFrom:
+            - configMapRef:
+                name: sdf-app-env
+          env:
+            # The server env schema is validated on import, so migrate needs BETTER_AUTH_SECRET too.
+            - name: BETTER_AUTH_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: sdf-app-secrets
+                  key: BETTER_AUTH_SECRET
+            - name: DATABASE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: sdf-app-secrets
+                  key: DATABASE_PASSWORD
+            # Used only by the legacy ACL backfill migration. Defaults shown.
+            - name: ACCESS_CONTROL_BOOTSTRAP_ORGANIZATION_ID
+              value: "csdr"
+            - name: ACCESS_CONTROL_BOOTSTRAP_USER_ID
+              value: "super-admin"
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 512Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sdf-app
+  labels:
+    app.kubernetes.io/name: sdf-app
+spec:
+  # Rate limiters are in-memory per replica; with N replicas limits are N times larger.
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sdf-app
+      app.kubernetes.io/component: server
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sdf-app
+        app.kubernetes.io/component: server
+    spec:
+      serviceAccountName: sdf-app
+      # The entrypoint and the API both shut down within about 10 s of SIGTERM.
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        fsGroup: 1001
+      containers:
+        - name: app
+          # Immutable tag only; the publish workflow never pushes latest.
+          image: "<ecr-registry>/<repo>:vX.Y.Z"
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: web
+              containerPort: 3000
+            - name: api
+              containerPort: 4000
+          envFrom:
+            - configMapRef:
+                name: sdf-app-env
+          env:
+            - name: BETTER_AUTH_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: sdf-app-secrets
+                  key: BETTER_AUTH_SECRET
+            - name: DATABASE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: sdf-app-secrets
+                  key: DATABASE_PASSWORD
+            - name: SMTP_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: sdf-app-secrets
+                  key: SMTP_USERNAME
+            - name: SMTP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: sdf-app-secrets
+                  key: SMTP_PASSWORD
+            # NODE_ENV=production and PDF_BROWSER_EXECUTABLE_PATH=/usr/bin/chromium are baked into the image.
+            # INTERNAL_FRONTEND_URL / INTERNAL_BACKEND_URL: leave unset; the entrypoint supplies localhost defaults.
+          # The API exits at startup if the database is unreachable; startupProbe gives it time.
+          startupProbe:
+            httpGet:
+              path: /api/v0/healthcheck
+              port: api
+            periodSeconds: 5
+            failureThreshold: 24
+          livenessProbe:
+            httpGet:
+              path: /api/v0/healthcheck
+              port: api
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            # 503 when SELECT 1 fails.
+            httpGet:
+              path: /api/v0/readiness
+              port: api
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            # Chromium (report PDFs) runs inside this container; sizing is a starting point, not measured.
+            requests:
+              cpu: 250m
+              memory: 1Gi
+            limits:
+              memory: 2Gi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            # Chromium runs with --disable-dev-shm-usage, so this is optional headroom.
+            - name: dshm
+              mountPath: /dev/shm
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sdf-app
+  labels:
+    app.kubernetes.io/name: sdf-app
+spec:
+  selector:
+    app.kubernetes.io/name: sdf-app
+    app.kubernetes.io/component: server
+  ports:
+    - name: web
+      port: 3000
+      targetPort: web
+    - name: api
+      # In-cluster toolkit pods may use http://sdf-app.<namespace>.svc.cluster.local:4000 as CSDR_API_HOSTNAME.
+      port: 4000
+      targetPort: api
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: sdf-app
+  labels:
+    app.kubernetes.io/name: sdf-app
+  # Add controller-specific annotations here (TLS issuer, load balancer settings, request body size
+  # of at least 25m for JSON and 250m for multipart imports). Do NOT add any path-rewrite
+  # annotation: the API expects to receive /api/... unchanged.
+  annotations: {}
+spec:
+  ingressClassName: "<ingress-class>"
+  tls:
+    - hosts:
+        - "<app-host>"
+      secretName: sdf-app-tls
+  rules:
+    - host: "<app-host>"
+      http:
+        paths:
+          # Longest prefix wins: /api/* (including /api/auth/*) goes to the API unchanged.
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: sdf-app
+                port:
+                  name: api
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: sdf-app
+                port:
+                  name: web
+# Network egress the pod needs (if you use NetworkPolicies or egress firewalls):
+#   database; S3 (report bucket); SMTP relay; https://<app-host> itself (PDF renderer hairpin);
+#   api.protomaps.com (basemap); every PMTILES_ALLOWED_ORIGINS origin.

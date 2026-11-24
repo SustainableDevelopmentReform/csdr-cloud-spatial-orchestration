@@ -1,0 +1,85 @@
+# One-off: create (or reset the password of) a Postgres login role and a database owned by it.
+# Lives in workflows/<env>/once/ in the Flux repo, which is NOT listed in any kustomization: Flux
+# never applies it. Submit it by hand:
+#
+#   argo submit -n argo --watch examples/flux/once/create-app-db.workflow.yaml \
+#     -p credentials-secret=<secret-with-username-and-password>
+#
+# Nothing secret is in this file or in its parameters. The admin credentials come from the
+# Terraform-created Secret db-admin (keys username, password). The new role's name and password
+# come from another Secret in namespace argo with keys username and password, for example the
+# Terraform-created `argo` Secret for the Argo persistence database. The role name is also used as
+# the database name.
+#
+# Never put passwords, auth secrets or API keys in workflow parameter defaults: they are stored in
+# git, shown in the Argo UI and archived with the workflow.
+apiVersion: argoproj.io/v1alpha1
+kind: Workflow
+metadata:
+  generateName: create-app-db-
+  namespace: argo
+spec:
+  entrypoint: create-db
+  # The default ServiceAccount: needs only the Argo executor Role, no cloud identity.
+  serviceAccountName: default
+  podGC:
+    strategy: OnWorkflowSuccess
+  ttlStrategy:
+    secondsAfterCompletion: 3600
+  arguments:
+    parameters:
+      - name: credentials-secret
+        value: argo
+  templates:
+    - name: create-db
+      script:
+        image: postgres:17-alpine
+        command: [sh]
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            memory: 256Mi
+        env:
+          - name: PGHOST
+            value: db-endpoint.db.svc.cluster.local
+          - name: PGDATABASE
+            value: postgres
+          - name: PGSSLMODE
+            value: require
+          - name: PGUSER
+            valueFrom:
+              secretKeyRef:
+                name: db-admin
+                key: username
+          - name: PGPASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: db-admin
+                key: password
+          - name: NEW_USER
+            valueFrom:
+              secretKeyRef:
+                name: "{{ workflow.parameters.credentials-secret }}"
+                key: username
+          - name: NEW_PASS
+            valueFrom:
+              secretKeyRef:
+                name: "{{ workflow.parameters.credentials-secret }}"
+                key: password
+        source: |
+          set -eu
+          # psql variables keep the values out of the command line and quote them safely:
+          # :"name" is an identifier, :'name' is a literal.
+          psql -v ON_ERROR_STOP=1 -v new_user="$NEW_USER" -v new_pass="$NEW_PASS" <<'SQL'
+          SELECT format('CREATE ROLE %I LOGIN', :'new_user')
+            WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'new_user') \gexec
+          ALTER ROLE :"new_user" WITH LOGIN PASSWORD :'new_pass';
+          -- On managed Postgres the admin is not a superuser: it must be a member of the new role
+          -- to create a database owned by it.
+          GRANT :"new_user" TO CURRENT_USER;
+          SELECT format('CREATE DATABASE %I OWNER %I', :'new_user', :'new_user')
+            WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'new_user') \gexec
+          SQL
+          echo "Role and database are ready (name not printed)."

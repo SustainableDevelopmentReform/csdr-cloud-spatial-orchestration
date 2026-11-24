@@ -1,0 +1,130 @@
+# One container serves the web console on :3000 and the REST API on :4000
+# (csdr-cloud-spatial-app). Database migrations are NOT run by this Deployment; run them as a
+# separate step before rolling out a new image (see docs/10-components/web-app.md).
+#
+# Environment-specific values (URLs, database name, access flags, replicas, image) are set by the
+# overlay (app-instance-overlay/). Values here are the same for every environment.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: <instance>-web-app
+  labels:
+    app: <instance>-web-app
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1 # start the new pod before stopping the old one: no API 503s during rollouts
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: <instance>-web-app
+  template:
+    metadata:
+      labels:
+        app: <instance>-web-app
+    spec:
+      serviceAccountName: <instance>-web-app-sa # Terraform-created, IRSA to the report (docs) bucket
+      containers:
+        - name: web-app
+          # Pin by digest (or at least an immutable version tag). The overlay sets the real value.
+          image: <registry>/csdr-cloud-spatial-app:<pinned-tag>
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: front-end
+              containerPort: 3000
+              protocol: TCP
+            - name: back-end
+              containerPort: 4000
+              protocol: TCP
+          env:
+            - name: INTERNAL_FRONTEND_URL
+              value: http://localhost:3000
+            - name: INTERNAL_BACKEND_URL
+              value: http://localhost:4000
+            # Terraform-created ExternalName Service that points at the managed Postgres instance.
+            - name: DATABASE_HOST
+              value: db-endpoint.db.svc.cluster.local
+            - name: DATABASE_PORT
+              value: "5432"
+            - name: DATABASE_SSL_MODE
+              value: require
+            - name: DATABASE_USER
+              valueFrom:
+                secretKeyRef:
+                  name: <instance>-web-app-secret
+                  key: db_username
+            - name: DATABASE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: <instance>-web-app-secret
+                  key: db_password
+            - name: BETTER_AUTH_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: <instance>-web-app-secret
+                  key: better_auth_secret
+            - name: AUTH_EMAIL_MODE
+              value: smtp
+            - name: AUTH_REQUIRE_EMAIL_VERIFICATION
+              value: "true"
+            - name: SMTP_HOST
+              value: email-smtp.<region>.amazonaws.com
+            - name: SMTP_PORT
+              value: "587"
+            - name: SMTP_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: <instance>-web-app-secret
+                  key: smtp_user_name
+            - name: SMTP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: <instance>-web-app-secret
+                  key: smtp_password
+            # Bucket for generated report PDFs. Access comes from IRSA on the ServiceAccount.
+            - name: S3_BUCKET_NAME
+              valueFrom:
+                secretKeyRef:
+                  name: <instance>-web-app-secret
+                  key: docs_bucket
+            - name: AWS_REGION
+              valueFrom:
+                secretKeyRef:
+                  name: <instance>-web-app-secret
+                  key: docs_bucket_region
+          # Health routes are served by the API on :4000 under /api/v0
+          # (csdr-cloud-spatial-app/apps/server/src/app.ts). /readiness also checks the database.
+          startupProbe:
+            httpGet:
+              path: /api/v0/healthcheck
+              port: back-end
+            periodSeconds: 5
+            failureThreshold: 36 # up to 3 minutes to start
+          livenessProbe:
+            httpGet:
+              path: /api/v0/healthcheck
+              port: back-end
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /api/v0/readiness
+              port: back-end
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: "1"
+              memory: 2Gi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]

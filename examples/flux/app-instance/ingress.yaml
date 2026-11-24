@@ -1,0 +1,35 @@
+# /api goes to the API (:4000), everything else to the console (:3000).
+# cert-manager issues the TLS certificate (HTTP-01 through ingress-nginx); external-dns creates the
+# DNS record. The overlay replaces the host in all three places.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: <instance>-web-app
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-production
+    external-dns.alpha.kubernetes.io/hostname: <app-host>
+    nginx.ingress.kubernetes.io/proxy-body-size: 250m # large uploads through the API
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: <app-host>
+      http:
+        paths:
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: <instance>-web-app-backend
+                port:
+                  number: 4000
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: <instance>-web-app-frontend
+                port:
+                  number: 3000
+  tls:
+    - hosts:
+        - <app-host>
+      secretName: <instance>-web-app-ingress
