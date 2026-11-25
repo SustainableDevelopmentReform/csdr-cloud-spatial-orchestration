@@ -70,15 +70,32 @@ flowchart TD
 | `gmw extract`, `aca extract` | Heavy memory (whole zip in memory, up to about 16 GiB) | Argo step with explicit memory requests, or a large VM. |
 | `products process-geometry` | The only Dask step. Per boundary per time point; seconds for small boundaries, tens of minutes for the largest | Argo fan-out, **batched**. Laptop only for single boundaries at coarse resolution. |
 | Queue workers (`* worker`) | Mostly idle; seconds of work when there is work | Long-running poller with `--poll-seconds`, as a Deployment with tight requests and no cloud identity, or a VM process. |
+| Proposed (PR #171): `convert vector-to-geoparquet` | Moderate; the selection is held in memory | VM or a single Argo step. |
+| Proposed (PR #172): `convert raster-to-stac` | I/O-bound and windowed; never holds the raster in memory; disk for one staged copy of a remote source | VM or a single Argo step with disk for the source. |
+| Proposed (PR #172): `products process-geometry` with zonal families | As `process-geometry`, plus a 1-byte boundary mask per cell of the loaded grid | Argo fan-out, batched. Size memory for the largest geometry, or exclude it. |
+| Proposed (PR #173): `products vector-aggregate` | SedonaDB per boundary, like the vector area path | Argo fan-out batched with `--geometry-ids`, or one VM process with `--all-geometries` for small sets. |
+| Proposed (PR #171, PR #173): `helpers indicator-families`, `products bind-regions`, `products prepare-precomputed` | Light | Anywhere. |
+
+Rows marked Proposed describe open pull requests to `csdr-cloud-spatial`, checked on 2026-11-26 at their heads: #171 at `5309b77`, #172 at `66d1b00`, #173 at `0bd07a1` ([summary](../10-components/processing-toolkit.md#14-proposed-changes-in-open-pull-requests-checked-2026-11-26)).
 
 ### Batching rule for fan-out
 
 Size each pod to **minutes** of work. For `process-geometry`, that means one pod per boundary
-across all years, or N boundaries per pod, instead of one pod per boundary per year. The CLI takes
-one geometry and one datetime filter per invocation today, so batching is a loop inside the pod's
-command (a shell loop or a small driver) until the CLI grows a multi-geometry option. Keep the retry
-escalation of memory per pod, and size `activeDeadlineSeconds` to the largest boundary, because
-retries escalate memory but not the deadline.
+across all years, or N boundaries per pod, instead of one pod per boundary per year. At `f6cda09`
+the CLI takes one geometry and one datetime filter per invocation, so batching is a loop inside the
+pod's command (a shell loop or a small driver). Keep the retry escalation of memory per pod, and
+size `activeDeadlineSeconds` to the largest boundary, because retries escalate memory but not the
+deadline.
+
+Proposed in csdr-cloud-spatial PR #171 (checked 2026-11-26 at `5309b77`): a multi-geometry option.
+`products list-geometries-years --batch-size N` emits `[{"year": "<y>", "ids": "<id1>,...,<idN>"}]`,
+and `products process-geometry --geometry-ids <ids>` runs one batch in one process and one Dask
+client, writes one output per geometry and, under `--no-overwrite`, skips the ones already written,
+so a retried pod resumes. In Argo, `withParam` over that list maps each item to one pod with
+`--geometry-ids "{{item.ids}}"` and `--datetime-string-match "{{item.year}}"`; see the untested
+sketch [products-engine-batched.example.yaml](../../examples/argo/products-engine-batched.example.yaml).
+`products vector-aggregate` (PR #173) takes the same `--geometry-ids`. Size memory and the deadline
+for the largest geometry in a batch.
 
 ### Queue rule
 

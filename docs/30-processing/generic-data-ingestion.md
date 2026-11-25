@@ -12,7 +12,11 @@ The public toolkit ingests a source by having a CLI module for it (`cli_dataset_
 `cli_geometry_<name>.py`) and an Argo template per dataset, geometry and product. STAC sources are
 already generic (`csdr stac index` for static items, `csdr ace index` for API collections), zipped
 vector boundaries are generic (`csdr convert zip-to-parquet`), and everything else is bespoke. See
-[adding-a-dataset.md](adding-a-dataset.md).
+[adding-a-dataset.md](adding-a-dataset.md). Two generic conversion commands that need no per-source
+module are proposed in open pull requests: `csdr convert vector-to-geoparquet` for any single vector
+file (csdr-cloud-spatial PR #171, checked 2026-11-26 at `5309b77`) and `csdr convert raster-to-stac`
+for a single-band GeoTIFF (PR #172, checked 2026-11-26 at `66d1b00`); see
+[processing-toolkit.md section 14](../10-components/processing-toolkit.md#14-proposed-changes-in-open-pull-requests-checked-2026-11-26).
 
 ## The interim pathway: "Add data" in the console
 

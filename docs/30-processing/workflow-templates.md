@@ -369,6 +369,19 @@ Example: [products-engine-template.yaml](../../examples/argo/products-engine-tem
    from the engine, and check that the image has `bash`. With `--no-overwrite` a retry skips years
    already written. A cleaner long-term fix is a toolkit option that processes several years or
    geometries in one process.
+
+   **Proposed toolkit form** (csdr-cloud-spatial PR #171, checked 2026-11-26 at `5309b77`): N
+   geometries per pod for one year, without a shell loop.
+
+   - `csdr products list-geometries-years ... --batch-size N --out-file /tmp/geometries-years.json`
+     emits `[{"year": "2020", "ids": "<id1>,...,<idN>"}, ...]`.
+   - The fan-out task runs `csdr products process-geometry --geometry-ids "{{item.ids}}"
+     --datetime-string-match "{{item.year}}" ...` with `withParam` over that list. Under
+     `--no-overwrite`, ids already written are skipped, so a retried pod resumes.
+
+   Sketch: [products-engine-batched.example.yaml](../../examples/argo/products-engine-batched.example.yaml).
+   It is untested and needs an image built from the pull request branch. Size
+   `activeDeadlineSeconds` and memory for the largest geometry in a batch.
 3. **Enable the workflow archive** (`controller.persistence.archive: true`) and lengthen
    `ttlStrategy` to a day. See [cluster-flux-argo.md](../10-components/cluster-flux-argo.md#argo-workflows).
 4. **Set requests (and memory limits) on every step**, including `create-run-id`, so the scheduler
