@@ -180,6 +180,7 @@ in other repositories.
 | [geometry-template.yaml](examples/argo/geometry-template.yaml) | Geometry `WorkflowTemplate` (run id, cache, convert, provenance) |
 | [product-wrapper-template.yaml](examples/argo/product-wrapper-template.yaml) | Product wrapper: parameters and `templateRef` to the engine |
 | [products-engine-template.yaml](examples/argo/products-engine-template.yaml) | Product engine: fan-out, retry-escalated resources, consolidate, provenance |
+| [products-engine-batched.example.yaml](examples/argo/products-engine-batched.example.yaml) | Untested sketch: product engine with batched fan-out (`--batch-size`, `--geometry-ids`) proposed in toolkit PR #171 |
 | [catalogue-api-secret.example.yaml](examples/argo/catalogue-api-secret.example.yaml) | Shape of the `csdr-api` Secret (keys `csdr-api-hostname`, `csdr-api-key`) |
 | [cronworkflow-poller.example.yaml](examples/argo/cronworkflow-poller.example.yaml) | The not-recommended per-minute poller next to a minimal poller sketch; the recommended form is `examples/flux/worker-deployment.yaml` |
 
