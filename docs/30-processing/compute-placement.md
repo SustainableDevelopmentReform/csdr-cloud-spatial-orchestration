@@ -76,7 +76,7 @@ flowchart TD
 | Proposed (PR #173): `products vector-aggregate` | SedonaDB per boundary, like the vector area path | Argo fan-out batched with `--geometry-ids`, or one VM process with `--all-geometries` for small sets. |
 | Proposed (PR #171, PR #173): `helpers indicator-families`, `products bind-regions`, `products prepare-precomputed` | Light | Anywhere. |
 
-Rows marked Proposed describe open pull requests to `csdr-cloud-spatial`, checked on 2026-11-26 at their heads: #171 at `5309b77`, #172 at `66d1b00`, #173 at `0bd07a1` ([summary](../10-components/processing-toolkit.md#14-proposed-changes-in-open-pull-requests-checked-2026-11-26)).
+Rows marked Proposed describe open pull requests to `csdr-cloud-spatial`, checked on 2026-11-26 at their heads: #171 at `5f06c59`, #172 at `c647c38`, #173 at `b1ce337` ([summary](../10-components/processing-toolkit.md#14-proposed-changes-in-open-pull-requests-checked-2026-11-26)).
 
 ### Batching rule for fan-out
 
@@ -87,7 +87,7 @@ pod's command (a shell loop or a small driver). Keep the retry escalation of mem
 size `activeDeadlineSeconds` to the largest boundary, because retries escalate memory but not the
 deadline.
 
-Proposed in csdr-cloud-spatial PR #171 (checked 2026-11-26 at `5309b77`): a multi-geometry option.
+Proposed in csdr-cloud-spatial PR #171 (checked 2026-11-26 at `5f06c59`): a multi-geometry option.
 `products list-geometries-years --batch-size N` emits `[{"year": "<y>", "ids": "<id1>,...,<idN>"}]`,
 and `products process-geometry --geometry-ids <ids>` runs one batch in one process and one Dask
 client, writes one output per geometry and, under `--no-overwrite`, skips the ones already written,

@@ -6,7 +6,7 @@
 
 Checked against `csdr-cloud-spatial@f6cda09` (2026-11). The generic replacement for the per-dataset pattern described here is proposed in [generic-data-ingestion.md](generic-data-ingestion.md). Command options are in [processing-toolkit.md](../10-components/processing-toolkit.md#5-cli-reference).
 
-Rows and notes marked **Proposed (PR #N)** describe open pull requests to `csdr-cloud-spatial`, checked on 2026-11-26 at their heads: #171 at `5309b77`, #172 at `66d1b00`, #173 at `0bd07a1`. They are not on `main`. Summary: [processing-toolkit.md section 14](../10-components/processing-toolkit.md#14-proposed-changes-in-open-pull-requests-checked-2026-11-26).
+Rows and notes marked **Proposed (PR #N)** describe open pull requests to `csdr-cloud-spatial`, checked on 2026-11-26 at their heads: #171 at `5f06c59`, #172 at `c647c38`, #173 at `b1ce337`. They are not on `main`. Summary: [processing-toolkit.md section 14](../10-components/processing-toolkit.md#14-proposed-changes-in-open-pull-requests-checked-2026-11-26).
 
 ## 1. What you are adding
 
@@ -93,7 +93,7 @@ Proposed (PR #171): with the indicator registry, a key that matches a family nee
 
 It is also the name of the output folder, and it must be passed again to `consolidate --indicator-name`. `indicator-value` selects the pixel values to count. It can be a number or a comma-separated string. With `null`, every cell inside the geometry that is not NaN is counted. For integer rasters loaded without a NaN nodata value, that probably includes zero and nodata cells (inferred from `xarray_calculate_area_m2` in `csdr/utils.py`), so always set a value.
 
-Proposed (in csdr-cloud-spatial PR #172, checked 2026-11-26 at `66d1b00`): validity (finite and not the declared nodata) is decided before the class selection, so nodata cells are never counted. This supersedes the inference above. `sum-*-area` runs without `indicator-value` over integer rasters with a non-NaN nodata change value when they are re-run (release note in the PR).
+Proposed (in csdr-cloud-spatial PR #172, checked 2026-11-26 at `c647c38`): validity (finite and not the declared nodata) is decided before the class selection, so nodata cells are never counted. This supersedes the inference above. `sum-*-area` runs over integer rasters with a non-NaN nodata change value when they are re-run in two cases: without `indicator-value`, and with the nodata value itself selected as `indicator-value` (now 0). Every `sum-*-area` target in the public Makefile selects a real class value, so the reference products do not change (release note in the PR).
 
 ## 3. Code changes in the toolkit
 

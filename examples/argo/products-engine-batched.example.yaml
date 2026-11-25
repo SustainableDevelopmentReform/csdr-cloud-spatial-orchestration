@@ -1,6 +1,6 @@
 # UNTESTED SKETCH. Batched products engine: one per dataset family (products-<dataset>-batched).
 #
-# It uses options PROPOSED in csdr-cloud-spatial PR #171 (checked 2026-11-26 at 5309b77):
+# It uses options PROPOSED in csdr-cloud-spatial PR #171 (checked 2026-11-26 at 5f06c59):
 #   csdr products list-geometries-years --batch-size N
 #   csdr products process-geometry --geometry-ids <id1,id2,...>
 # They are not on csdr-cloud-spatial main (f6cda09). Use an image built from the pull request
@@ -24,7 +24,7 @@
 #   directly.
 # The `arguments` defaults below are therefore only for direct submission and testing.
 #
-# Toolkit options checked against the head of csdr-cloud-spatial PR #171 (5309b77, 2026-11-26).
+# Toolkit options checked against the head of csdr-cloud-spatial PR #171 (5f06c59, 2026-11-26).
 # Replace every <placeholder>. See README.md in this directory.
 apiVersion: argoproj.io/v1alpha1
 kind: WorkflowTemplate

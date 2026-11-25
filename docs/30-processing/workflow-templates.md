@@ -370,7 +370,7 @@ Example: [products-engine-template.yaml](../../examples/argo/products-engine-tem
    already written. A cleaner long-term fix is a toolkit option that processes several years or
    geometries in one process.
 
-   **Proposed toolkit form** (csdr-cloud-spatial PR #171, checked 2026-11-26 at `5309b77`): N
+   **Proposed toolkit form** (csdr-cloud-spatial PR #171, checked 2026-11-26 at `5f06c59`): N
    geometries per pod for one year, without a shell loop.
 
    - `csdr products list-geometries-years ... --batch-size N --out-file /tmp/geometries-years.json`

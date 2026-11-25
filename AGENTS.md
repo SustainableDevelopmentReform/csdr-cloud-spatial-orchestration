@@ -99,7 +99,7 @@ in other repositories.
 | File | Purpose |
 |---|---|
 | [README.md](docs/10-components/README.md) | Folder index |
-| [processing-toolkit.md](docs/10-components/processing-toolkit.md) | `csdr` CLI reference, env vars, storage conventions, provenance schema, API registration, image and CI, compute profile, known issues |
+| [processing-toolkit.md](docs/10-components/processing-toolkit.md) | `csdr` CLI reference, env vars, storage conventions, provenance schema, API registration, image and CI, compute profile, known issues, section 14 proposed changes in open pull requests |
 | [web-app.md](docs/10-components/web-app.md) | Topology, env vars by environment, data model and route groups, machine auth, toolkit contract, data library, provenance display, deployment contract, known issues |
 | [infrastructure-terraform.md](docs/10-components/infrastructure-terraform.md) | Spec of the private Terraform repo: stacks, modules, Terraform-to-Flux contract, inputs, footprint, weaknesses, tenant pattern |
 | [cluster-flux-argo.md](docs/10-components/cluster-flux-argo.md) | Spec of the private Flux repo: layout, controllers, monitoring, Argo Workflows and Events, app overlays, operations, known issues |

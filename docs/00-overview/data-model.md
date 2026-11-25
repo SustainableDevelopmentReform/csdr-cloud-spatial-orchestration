@@ -37,10 +37,13 @@ erDiagram
 | **Report, Dashboard** | `/api/v0/report`, `/api/v0/dashboard` | Authored content built on product outputs. | People in the console |
 | **Organization** | `/api/v0/organization` | Workspace boundary for access control. | Admins |
 
-Proposed (csdr-cloud-spatial PRs #172 and #173, checked 2026-11-26 at `66d1b00` and `0bd07a1`):
-each product output posted by `csdr provenance product` may carry a `metadata` object. Zonal
-statistics put their cell rule, cell counts and percentile method there; `vector-aggregate` puts its
-counting rule, area CRS and per-measure definitions there. The app's
+Proposed (csdr-cloud-spatial PRs #172 and #173, checked 2026-11-26 at `c647c38` and `b1ce337`):
+each product output posted by `csdr provenance product` may carry its row's method `metadata`.
+Zonal statistics put their cell rule, cell counts and percentile method there; `vector-aggregate`
+puts its counting rule, area CRS and per-measure definitions there. The run-level keys every row
+carries (`command`, `geometryProvenanceUrl`, `datasetProvenanceUrl`) are left out because the
+product run's provenance already holds them, and `metadata` is omitted when nothing else remains,
+so existing products post exactly the body they post today. The app's
 `POST /api/v0/product-output/bulk` already accepts an optional, nullable `metadata` per output
 ([OpenAPI snapshot](../../examples/downstream/openapi-reference-0.3.3.json)), and stores it in the
 `metadata` column of `product_output` (checked 2026-11, `csdr-cloud-spatial-app@580f2c2`).

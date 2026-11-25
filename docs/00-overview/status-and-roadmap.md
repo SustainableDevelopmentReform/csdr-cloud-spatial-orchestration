@@ -27,14 +27,14 @@ Details in [processing-toolkit.md section 14](../10-components/processing-toolki
 - [#169](https://github.com/SustainableDevelopmentReform/csdr-cloud-spatial/pull/169) at `492b187`: case-preserving storage URLs, API timeouts with redirects
   refused, an optional organisation header with a membership check, `CSDR_PROVENANCE_STEPS_DIR`,
   and `--workflow-template-*` provenance options.
-- [#171](https://github.com/SustainableDevelopmentReform/csdr-cloud-spatial/pull/171) at `5309b77`: `csdr convert vector-to-geoparquet` (and `zip-to-parquet` for
+- [#171](https://github.com/SustainableDevelopmentReform/csdr-cloud-spatial/pull/171) at `5f06c59`: `csdr convert vector-to-geoparquet` (and `zip-to-parquet` for
   GeoPackage and GeoJSON members), an indicator registry that accepts any id matching a family,
   batched fan-out (`--batch-size`, `--geometry-ids`) and provenance passthrough
   (`--source-sha256`, `--source-version-id`, `--provenance-extra`).
-- [#172](https://github.com/SustainableDevelopmentReform/csdr-cloud-spatial/pull/172) at `66d1b00`: `csdr convert raster-to-stac`, zonal statistics families, an
-  explicit raster cell rule, nodata never counted as area, and product output `metadata` posted to
-  the app.
-- [#173](https://github.com/SustainableDevelopmentReform/csdr-cloud-spatial/pull/173) at `0bd07a1`: `csdr products vector-aggregate` with declared counting rules,
+- [#172](https://github.com/SustainableDevelopmentReform/csdr-cloud-spatial/pull/172) at `c647c38`: `csdr convert raster-to-stac`, zonal statistics families, an
+  explicit raster cell rule, nodata never counted as area, and each product output's method
+  `metadata` posted to the app.
+- [#173](https://github.com/SustainableDevelopmentReform/csdr-cloud-spatial/pull/173) at `b1ce337`: `csdr products vector-aggregate` with declared counting rules,
   prepared values (`prepare-precomputed`, `bind-regions`), a read-only catalogue reader and private
   Parquet staging for the new engine.
 
