@@ -42,6 +42,7 @@ in other repositories.
 | Add a new dataset, boundary set or indicator | [docs/60-playbooks/playbook-add-dataset-and-product.md](docs/60-playbooks/playbook-add-dataset-and-product.md) |
 | Write or change an Argo template | [docs/30-processing/workflow-templates.md](docs/30-processing/workflow-templates.md), [examples/argo/](examples/argo/) |
 | Publish templates with provenance | [docs/30-processing/publishing-workflows-with-provenance.md](docs/30-processing/publishing-workflows-with-provenance.md) |
+| Understand how provenance flows today, end to end | [docs/30-processing/provenance-flow-today.md](docs/30-processing/provenance-flow-today.md) |
 | Let users add data through the app | [docs/30-processing/generic-data-ingestion.md](docs/30-processing/generic-data-ingestion.md) |
 | Stand up a project deployment on shared infrastructure | [docs/60-playbooks/playbook-new-project-deployment.md](docs/60-playbooks/playbook-new-project-deployment.md) |
 | Customise the interface in a fork | [docs/40-app-customisation/customising-the-interface.md](docs/40-app-customisation/customising-the-interface.md) |
@@ -127,6 +128,7 @@ in other repositories.
 | [compute-placement.md](docs/30-processing/compute-placement.md) | Cluster, VM or local decision procedure; measured evidence; recording off-cluster work |
 | [workflow-templates.md](docs/30-processing/workflow-templates.md) | Argo `WorkflowTemplate` family, conventions, step tables, gotchas, improvements |
 | [publishing-workflows-with-provenance.md](docs/30-processing/publishing-workflows-with-provenance.md) | Design for publishing the template beside the provenance JSON |
+| [provenance-flow-today.md](docs/30-processing/provenance-flow-today.md) | Draft: how provenance is written, stored and displayed in a derived deployment today; writers, gaps, STAC links |
 | [adding-a-dataset.md](docs/30-processing/adding-a-dataset.md) | Adding datasets, boundaries, products and indicators today |
 | [generic-data-ingestion.md](docs/30-processing/generic-data-ingestion.md) | Interim "Add data" pathway and the planned generic ingestion workflow |
 
