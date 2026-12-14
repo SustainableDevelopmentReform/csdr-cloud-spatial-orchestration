@@ -21,6 +21,26 @@ deployment.
 hard-wired to two layouts; no custom S3 endpoint; several correctness bugs listed in
 [processing-toolkit.md](../10-components/processing-toolkit.md#13-known-issues-checked-2026-11-csdr-cloud-spatialf6cda09).
 
+**Proposed (open pull requests, checked 2026-11-26).** None is merged; `main` is still `f6cda09`.
+Details in [processing-toolkit.md section 14](../10-components/processing-toolkit.md#14-proposed-changes-in-open-pull-requests-checked-2026-11-26).
+
+- [#169](https://github.com/SustainableDevelopmentReform/csdr-cloud-spatial/pull/169) at `492b187`: case-preserving storage URLs, API timeouts with redirects
+  refused, an optional organisation header with a membership check, `CSDR_PROVENANCE_STEPS_DIR`,
+  and `--workflow-template-*` provenance options.
+- [#171](https://github.com/SustainableDevelopmentReform/csdr-cloud-spatial/pull/171) at `5f06c59`: `csdr convert vector-to-geoparquet` (and `zip-to-parquet` for
+  GeoPackage and GeoJSON members), an indicator registry that accepts any id matching a family,
+  batched fan-out (`--batch-size`, `--geometry-ids`) and provenance passthrough
+  (`--source-sha256`, `--source-version-id`, `--provenance-extra`).
+- [#172](https://github.com/SustainableDevelopmentReform/csdr-cloud-spatial/pull/172) at `c647c38`: `csdr convert raster-to-stac`, zonal statistics families, an
+  explicit raster cell rule, nodata never counted as area, and each product output's method
+  `metadata` posted to the app.
+- [#173](https://github.com/SustainableDevelopmentReform/csdr-cloud-spatial/pull/173) at `b1ce337`: `csdr products vector-aggregate` with declared counting rules,
+  prepared values (`prepare-precomputed`, `bind-regions`), a read-only catalogue reader and private
+  Parquet staging for the new engine.
+
+The design conversation, including the measurement changes left for a maintainers' decision, is
+issue [#170](https://github.com/SustainableDevelopmentReform/csdr-cloud-spatial/issues/170).
+
 **Planned.** A generic data processing workflow so that any source can be ingested without new code:
 upload of different formats, connection to online APIs, static downloads and STAC sources, with the
 same provenance. The seeds are already there: `csdr stac index` is dataset-agnostic, `csdr ace
@@ -95,7 +115,8 @@ template beside the provenance so templates are public without the Flux repo bei
 reference deployment at the date above. Updated 2026-11-24 with the lessons of a derived project's
 deployment uplift: worker Deployments, tenant Kustomizations, digest-named migrate Jobs, the Flux
 manifest-check contract, the Terraform in-state tenant refactor, OIDC role shape, ECR lifecycle
-rules and workload-key expiry.
+rules and workload-key expiry. Updated 2026-11-26 with the open toolkit pull requests #169 and #171
+to #173, described as proposed wherever a reader would look; facts about `f6cda09` are unchanged.
 
 **Keep current.** When a limit above is removed, update the component document, this page, and
 `AGENTS.md` in the same pull request.

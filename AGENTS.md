@@ -99,7 +99,7 @@ in other repositories.
 | File | Purpose |
 |---|---|
 | [README.md](docs/10-components/README.md) | Folder index |
-| [processing-toolkit.md](docs/10-components/processing-toolkit.md) | `csdr` CLI reference, env vars, storage conventions, provenance schema, API registration, image and CI, compute profile, known issues |
+| [processing-toolkit.md](docs/10-components/processing-toolkit.md) | `csdr` CLI reference, env vars, storage conventions, provenance schema, API registration, image and CI, compute profile, known issues, section 14 proposed changes in open pull requests |
 | [web-app.md](docs/10-components/web-app.md) | Topology, env vars by environment, data model and route groups, machine auth, toolkit contract, data library, provenance display, deployment contract, known issues |
 | [infrastructure-terraform.md](docs/10-components/infrastructure-terraform.md) | Spec of the private Terraform repo: stacks, modules, Terraform-to-Flux contract, inputs, footprint, weaknesses, tenant pattern |
 | [cluster-flux-argo.md](docs/10-components/cluster-flux-argo.md) | Spec of the private Flux repo: layout, controllers, monitoring, Argo Workflows and Events, app overlays, operations, known issues |
@@ -180,6 +180,7 @@ in other repositories.
 | [geometry-template.yaml](examples/argo/geometry-template.yaml) | Geometry `WorkflowTemplate` (run id, cache, convert, provenance) |
 | [product-wrapper-template.yaml](examples/argo/product-wrapper-template.yaml) | Product wrapper: parameters and `templateRef` to the engine |
 | [products-engine-template.yaml](examples/argo/products-engine-template.yaml) | Product engine: fan-out, retry-escalated resources, consolidate, provenance |
+| [products-engine-batched.example.yaml](examples/argo/products-engine-batched.example.yaml) | Untested sketch: product engine with batched fan-out (`--batch-size`, `--geometry-ids`) proposed in toolkit PR #171 |
 | [catalogue-api-secret.example.yaml](examples/argo/catalogue-api-secret.example.yaml) | Shape of the `csdr-api` Secret (keys `csdr-api-hostname`, `csdr-api-key`) |
 | [cronworkflow-poller.example.yaml](examples/argo/cronworkflow-poller.example.yaml) | The not-recommended per-minute poller next to a minimal poller sketch; the recommended form is `examples/flux/worker-deployment.yaml` |
 

@@ -6,6 +6,8 @@
 
 Facts were checked against `csdr-cloud-spatial@f6cda09` (2026-11-20) unless stated otherwise. File paths are relative to the root of the public repository `https://github.com/SustainableDevelopmentReform/csdr-cloud-spatial`.
 
+Notes and sections marked **Proposed** describe open pull requests to the toolkit, checked at their head commits on 2026-11-26. None of it is on `main`. The summary is in [section 14](#14-proposed-changes-in-open-pull-requests-checked-2026-11-26).
+
 ---
 
 ## 1. What it is and what it is not
@@ -272,12 +274,44 @@ The generic geometry conversion step. It:
 
 Step (always written, even when the conversion was skipped): "Convert zipped shapefile to GeoParquet[ and PMTiles]".
 
+**Proposed** (in csdr-cloud-spatial PR #171, checked 2026-11-26 at `5f06c59`): `zip-to-parquet` keeps its options and runs on the engine of `vector-to-geoparquet` (below). The zip member may then also be a single-layer GeoPackage or a GeoJSON, and the output is `<member stem>.parquet`, which fixes known issue 8. Other visible changes: the zip is read through pyogrio `/vsizip` from a staged copy instead of `fiona.io.ZipMemoryFile`, an empty source is refused, PMTiles are built from an EPSG:4326 copy, the step records `source_sha256`, and the label names the member kind ("Convert zipped GeoPackage to GeoParquet ..."). For shapefile members the files, paths and label are unchanged, but `geometry` now follows the attribute columns instead of leading them. Zip members must be `.shp`, `.gpkg`, `.geojson` or `.json` entries. As before, it does not repair geometries or write partitions, and it skips the per-feature validity scan of the new engine (`count_invalid=False`). `csdr-id` is still time-seeded (known issue 4).
+
+#### Proposed: `csdr convert vector-to-geoparquet` (`cli_conversion.py`, `vector_convert.py`)
+
+Proposed in csdr-cloud-spatial PR #171, checked 2026-11-26 at `5f06c59`. One vector file becomes either a geometry set (with `csdr-id` and `csdr-name`) or a `geoparquet` dataset that `process-geometry` can measure. The full option semantics are in the PR's [vector-conversion.md](https://github.com/SustainableDevelopmentReform/csdr-cloud-spatial/blob/feat/generic-vector-conversion-and-indicator-registry/docs/vector-conversion.md).
+
+| Option | Default | Notes |
+|---|---|---|
+| `--source` | req | One file: a shapefile (bare or zipped), `.zip`, `.gpkg`, `.geojson`/`.json` or GeoParquet `.parquet` (`.geoparquet` too, from PR #173). Local path, `s3://` or `https://`. Store URLs are staged to a temporary directory |
+| `--target-location` | req | Folder for `<slug>.parquet`, `partition/` and `<slug>.pmtiles` |
+| `--target-filename` | source (or member) stem | The slug |
+| `--zip-member`, `--layer` | none | Member of a zip, layer of a multi-layer source. Several candidates without a choice are refused |
+| `--where` | none | SQL filter applied while reading: OGR SQL for files, SedonaDB SQL for GeoParquet. An empty selection is refused |
+| `--keep-columns` | all | Unknown columns are refused |
+| `--filter-geometry`, `--clip` | none | Keep only features that intersect the union of another vector file. With `--clip`, also clip them to it |
+| `--name-field`, `--geometry-id` | none | Geometry sets: add `csdr-name` and `csdr-id` as `zip-to-parquet` does |
+| `--layer-column-value`, `--append` | none | Several sources into one dataset, each with a constant `layer` value. A retried append replaces its own rows |
+| `--partition`, `--grid-chunks` | off, `10` | Write `partition/` (layout below) |
+| `--create-pmtiles` | **off** (`zip-to-parquet` defaults to on) | Needs tippecanoe |
+| `--source-sha256` | none | Declared hash, verified before anything is written. The computed hash is always recorded |
+| `--make-valid` | on | Repairs invalid geometries (shapely `make_valid`, structure method) |
+| `--overwrite` | on | |
+
+Layout and rules:
+
+- `<slug>.parquet` keeps the source CRS. `partition/<slug>_<lon>_<lat>.parquet` is an EPSG:4326 copy on a centroid grid of `2N x N` cells (`--grid-chunks N`; 10 gives the 18 degree cells that `aca index` writes). This is the `{dataset dir}/partition/` layout that the `geoparquet` branch of `process-geometry` reads. The partitioning is `utils.partition_parquet`, moved from `cli_dataset_aca.py`.
+- One partitioned dataset per target folder: partitions of another slug are refused.
+- The whole selection is held in memory (geopandas).
+
+Step: "Convert vector source to GeoParquet", with " (partitioned)", " (PMTiles)" or " (partitioned, PMTiles)" appended. Its inputs record the source hash, the filters, the method notes and, whenever partitions are written or rewritten, `grid_chunks`; its outputs the row count, the CRS and the partition count.
+
 ### 5.3 Helpers
 
 | Command | Options | Writes | Step |
 |---|---|---|---|
 | `csdr helpers create-run-id` (`cli_helpers.py`) | none | A UUIDv5 seeded with the current time to **`/tmp/run_id.txt`** (local file). Argo reads it as an output parameter | no |
 | `csdr helpers filter-geometries-by-name` (`cli_helpers.py`) | `--source-url` (req), `--target-url` (req), `--name-fields` (default `csdr-name,SOVEREIGN1,SOVEREIGN2`), `--geometry-names` (req, comma-separated; every name must exist) | A filtered GeoParquet at `--target-url`, with **regenerated `csdr-id`s** so that it does not collide with the source run in the database | "Filter geometries by name from source parquet" |
+| Proposed: `csdr helpers indicator-families` (`cli_helpers.py`; csdr-cloud-spatial PR #171, checked 2026-11-26 at `5f06c59`) | `--json` | Prints the indicator registry (families, status, exact ids) to stdout. `--json` gives `{"families": [...], "exactIds": [...]}` | no |
 
 ### 5.4 Products
 
@@ -293,6 +327,8 @@ Reads `dataUrl` from the geometry provenance, loads the geometry Parquet and emi
 | `--out-file` | none (stdout) | Local or `s3://`. The convention is `{bucket}/products/{slug}/{ver}/tmp/geometries-years.json` |
 
 No step.
+
+**Proposed** (in csdr-cloud-spatial PR #171, checked 2026-11-26 at `5f06c59`): `--batch-size N` groups the ids of each year into items of up to N ids, `[{"year": "2020", "ids": "<id1>,<id2>,..."}, ...]`, for `process-geometry --geometry-ids`. Without it the output keeps the per-id shape. See the [batching rule](../30-processing/compute-placement.md#batching-rule-for-fan-out) and the PR's [fan-out-batching.md](https://github.com/SustainableDevelopmentReform/csdr-cloud-spatial/blob/feat/generic-vector-conversion-and-indicator-registry/docs/fan-out-batching.md).
 
 #### `csdr products process-geometry` (`cli_products.py`)
 
@@ -322,6 +358,17 @@ The heavy, per-(geometry, year) step.
 | `--dask-opts` | `{}` | JSON, e.g. `{"n_workers": 2, "threads_per_worker": 4, "memory_limit": "16GB"}`. Values that parse as integers are converted to `int` |
 | `--overwrite` | `False` | With `--no-overwrite`, an existing output makes the command exit 0 without recomputing. Retries rely on this |
 
+**Proposed options** (`--geometry-ids` in csdr-cloud-spatial PR #171, checked 2026-11-26 at `5f06c59`; the others in PR #172, checked 2026-11-26 at `c647c38`):
+
+| Option | Default | Notes |
+|---|---|---|
+| `--geometry-ids` | none | Comma-separated `csdr-id`s processed one after another in one process and one Dask client, one output file each. Give it or `--geometry-id`, which is then no longer required on its own. With `--no-overwrite`, ids whose output exists are skipped before any input is read, so a retried batch resumes |
+| `--raster-all-touched/--raster-cell-centre` | all-touched (today's implicit rule) | How the boundary is rasterised. Neither apportions partial cells. Recorded in the command and, for the zonal families, in the output `metadata` |
+| `--percentile-method` | `linear` | `linear` (numpy interpolation over the valid values) or `histogram` (midpoint of the fixed-width bin that holds the ceil(q·N)-th valid value) |
+| `--percentile-bins`, `--percentile-range` | `1000`, `0,1` | Histogram method only |
+
+Also proposed: step 1 above validates against the indicator registry instead of `KNOWN_INDICATORS` alone (PR #171), and `xarray_calculate_area_m2` decides validity (finite and not the declared `nodata`) **before** the class selection, so a non-NaN nodata value is no longer counted as area when no `indicator-value` is given (PR #172; release note in the PR).
+
 Writes `{target}/{indicator-name | "many-indicators"}/{datetime}/{product-id}-{geometry-id}.json`:
 
 ```json
@@ -350,6 +397,28 @@ No step. `consolidate` writes a summary step on its behalf.
 | `^count-.*$` | Feature count (buildings layout only) |
 | `^percent-.*-area$` | `sum-<x>-area` divided by the total geometry area, × 100. Computed after the sums, so the matching `sum-` key must also be requested |
 
+#### Proposed: indicator registry (`csdr/indicators.py`)
+
+Proposed in csdr-cloud-spatial PR #171 (checked 2026-11-26 at `5f06c59`), with the zonal handlers in PR #172 (checked 2026-11-26 at `c647c38`). `INDICATOR_FAMILIES` holds a regex, a handler, a description and an optional dependency per family. `KNOWN_INDICATORS` stays as a backwards-compatible allow-list, still importable from `csdr.cli_products`. An id is accepted when it matches a family or is in the allow-list, so a new id that follows a family (for example `sum-kelp-area`) needs no code change. Dependent families (`percent-` after `sum-`) run after the family they depend on, whatever the JSON order. `csdr helpers indicator-families` prints the registry. Details are in the PR's [indicator-families.md](https://github.com/SustainableDevelopmentReform/csdr-cloud-spatial/blob/feat/raster-to-stac-and-zonal-statistics/docs/indicator-families.md) and [zonal-statistics.md](https://github.com/SustainableDevelopmentReform/csdr-cloud-spatial/blob/feat/raster-to-stac-and-zonal-statistics/docs/zonal-statistics.md).
+
+| Family | Status | Value |
+|---|---|---|
+| `sum-<x>-area`, `count-<x>`, `percent-<x>-area` | implemented (#171) | As in the table above |
+| `mean-<x>` | implemented (#172) | float64 sum of the valid cells divided by their number |
+| `p10-<x>`, `p25-<x>`, `p50-<x>`, `p75-<x>`, `p90-<x>` | implemented (#172) | Percentiles of the valid cells, by `--percentile-method` |
+| `valid-fraction-<x>` | implemented (#172) | Valid cells divided by the boundary cells inside the source extent, 0 to 1 |
+| `distinct-<x>-count` | implemented (#172) | Distinct values among the valid cells, optionally restricted to `indicator-value` |
+
+At #171's head the zonal rows are only *declared*: their ids validate, but processing refuses them before reading any source.
+
+Rules for the zonal families (PR #172), over `stac-geoparquet` datasets:
+
+- Support is checked over the whole boundary first. No STAC item for any part, or no valid cell anywhere in the boundary, **raises** (`NoValidRasterCellsError` for the latter). A statistic is never reported as 0 or NaN. `sum-<x>-area` keeps returning 0.0 with a warning, so a run that requests both fails on an uncovered boundary.
+- Valid cells are boundary cells whose value is finite and not the band's nodata value. NaN, +inf and -inf never count; a real zero does. `sum-<x>-area` uses the same rule.
+- Only `distinct-<x>-count` accepts `indicator-value`. The other zonal families refuse it.
+- A multipolygon, or a geometry tiled for size, is measured as the union of its parts, in one pass per band.
+- The per-geometry output `metadata` gains `rasterCellRule`, `zonalCellCounts` (`{<band>: {boundaryCells, validCells[, histogramClippedCells], extentSource}}`), `percentileMethod` and, for the histogram method, `percentileBins` and `percentileRange`. These survive `consolidate`. PR #172 also makes `parse_outputs` skip null and NaN values instead of posting them, and post a row's **method** metadata with its output. The three run-level keys every row carries (`command`, `geometryProvenanceUrl`, `datasetProvenanceUrl`; `RUN_LEVEL_METADATA_KEYS` in `csdr/products.py`) are left out, because the product run's provenance already holds them, and `metadata` is omitted when nothing else remains. Existing products therefore post exactly the body they post today.
+
 #### `csdr products consolidate` (`cli_products.py`)
 
 1. Lists every `*.json` file under `{location}/{indicator-name}/`, skipping `*.provenance.json`.
@@ -370,6 +439,54 @@ Steps, two of them:
 - "Process N geometries for M years to compute indicators". It is attributed to `process_geometry`, and its command is templated with `{geometry_id}` and `{datetime}` placeholders.
 - "Consolidate per-geometry-and-year results into a single product parquet".
 
+**Proposed** changes to `consolidate`: it templates only the geometry id values in the recorded fan-out command, as `--geometry-ids {geometry_ids}` for batches (csdr-cloud-spatial PR #171, checked 2026-11-26 at `5f06c59`). It skips `*.method.json` files and, for `vector-aggregate` outputs, labels the summary step "Aggregate vector features for N geometries ..." (PR #173, checked 2026-11-26 at `b1ce337`). The division by `len(years)` (known issue 7) is unchanged.
+
+#### Proposed: `csdr products vector-aggregate` (`cli_products.py`, `vector_aggregate.py`)
+
+Proposed in csdr-cloud-spatial PR #173, checked 2026-11-26 at `b1ce337`. It applies declared counting rules to a partitioned vector dataset, per boundary. The dataset must be `geoparquet` with the `partition/` layout, for example from `vector-to-geoparquet --partition`. Outputs use the `process-geometry` format (`<dir>/<timePoint>/<productId>-<geometry id>.json`, where `<dir>` is the indicator id or `many-indicators`), so `consolidate` and `provenance product` work unchanged. Full definitions are in the PR's [vector-aggregate.md](https://github.com/SustainableDevelopmentReform/csdr-cloud-spatial/blob/feat/vector-aggregate-and-prepared-values/docs/vector-aggregate.md).
+
+| Option | Notes |
+|---|---|
+| `--spec` | Version 1 specification JSON (below), local path or store URL |
+| `--run-id` | Must equal the specification's `productRunId` |
+| `--target-location` | The run folder, as for `process-geometry` |
+| `--dataset-provenance-url`, `--geometry-provenance-url` | Required, as for `process-geometry`. `consolidate` compares them |
+| `--geometry-id`, `--geometry-ids`, `--all-geometries` | Exactly one. A batch runs in one process. `--all-geometries` iterates the geometries Parquet (local runs) |
+| `--offline` | Skip catalogue reads. Outputs are marked `not-verified` |
+| `--overwrite` | Default **off**: finished geometries are skipped, so a retried batch resumes. A target whose `.method.json` records another specification or other inputs is refused unless `--overwrite` is given, even on a resume where every requested output already exists |
+
+Specification version 1 (the field set is exact; unknown fields are refused):
+
+| Part | Values |
+|---|---|
+| Identity | `version: 1`, `productId`, `productRunId`, `datasetRunId`, `geometriesRunId`, `timePoint`, `sourceDate` |
+| Declarations | `evidenceClass` (`observed`, `observed_register`, `linked`, `modelled`), `caveat`, `countingRule`, copied into every output |
+| `areaCrs` | Allow-list `AREA_CRS`: `EPSG:3577` or `EPSG:6933`. All predicates and areas are computed in this CRS |
+| `overlapPolicy` | `union` (default: overlapping features count once) or `sum-features` (each feature's clipped area is summed) |
+| `classification` | `{column, values}` or `null` |
+| `measures` | 1 to 1000 entries `{indicatorId, measure, class?, attribute?, relation?}`. `measure`: `area-m2`, `area-ha` (only when the catalogue unit is ha), `count`, `sum-attribute` (whole-feature values, never apportioned), `distinct-attribute`. `relation`: `intersects` (default, and the only one for area measures), `within` (alias `contains`), `centroid-within`, `representative-point-within`, `covers-boundary` |
+
+Area is the **clipped** intersection (`ST_Intersection`), unlike the `geoparquet` area path of `process-geometry` (known issue 6). A known source with no qualifying features gives `0`. Indicator ids come from the specification (letters, digits, `.`, `_`, `-`), not from the registry, and are checked against the catalogue unless `--offline` is given.
+
+Other behaviour:
+
+- Catalogue checks run before and after the calculation, through the read-only reader `csdr/catalogue.py` with the transport rules of PR #169: the product, dataset run and geometries run form one chain, the product run is fresh, and indicator units fit the measures.
+- Each output's `metadata.vectorAggregate` carries the counting rule, the specification digest, the area CRS, feature counts and per-measure definitions. The run folder gets a deterministic `<dir>/<productId>.method.json`.
+- The source is opened through `csdr/parquet_source.py`: a local folder in place, and an `s3://.../partition/` prefix in place, unsigned, with the region from `AWS_REGION` or `AWS_DEFAULT_REGION`. Partitions in a private bucket therefore need a local copy.
+
+No step: the command fans out, and `consolidate` writes the summary step.
+
+#### Proposed: `csdr products prepare-precomputed` and `csdr products bind-regions` (`precomputed.py`)
+
+Proposed in csdr-cloud-spatial PR #173, checked 2026-11-26 at `b1ce337`. These register values that were computed elsewhere; nothing is recalculated. The full rules are in the PR's [precomputed-products.md](https://github.com/SustainableDevelopmentReform/csdr-cloud-spatial/blob/feat/vector-aggregate-and-prepared-values/docs/precomputed-products.md).
+
+| Command | Options | Writes | Step |
+|---|---|---|---|
+| `prepare-precomputed` | `--source` (local JSON, or Parquet with `--source-format parquet`), `--spec` (bindings), `--output` (a new local folder), `--key-column`, `--offline` | `product.parquet` and `method.json` in `--output`. Never overwrites | no |
+| `bind-regions` | `--geometries-run-id` (req), `--key-column`, `--key-source` (`metadata`, `name` or `csdr-id`), `--key-template`, `--offline-geometries-url`, `--out-file` | A bindings template with one binding per geometry output. Every other field is a `{{...}}` placeholder, which `prepare-precomputed` refuses until it is filled in | no |
+
+Bindings are JSON Pointers into the pinned source (`/rows/<key>/<column>` for Parquet with `--key-column`). The dataset run must declare the source with `csdr provenance dataset --provenance-extra '{"precomputedSource": {"version": 1, "sourceSha256": "<64 hex>", "role": "<role>"}}'` (section 5.5). Units, parents, boundary membership and organisation are checked against the catalogue unless `--offline` is given. Registration then uses the existing `provenance product` path.
+
 ### 5.5 Provenance (writes files, and registers in the app)
 
 All three commands:
@@ -380,6 +497,18 @@ All three commands:
 - Clear `/tmp/provenance-steps/` at the end.
 
 For `--workflow-dag`, if it is omitted the command reads the local step files.
+
+**Proposed passthrough options** (csdr-cloud-spatial PR #171, checked 2026-11-26 at `5f06c59`; details in the PR's [provenance-passthrough.md](https://github.com/SustainableDevelopmentReform/csdr-cloud-spatial/blob/feat/generic-vector-conversion-and-indicator-registry/docs/provenance-passthrough.md)):
+
+| Option | Commands | Written as |
+|---|---|---|
+| `--source-sha256 <64 hex>` | dataset, geometry | `sourceSha256` (lower case) |
+| `--source-version-id <id>` | dataset, geometry | `sourceVersionId`, for example an S3 VersionId or a release tag |
+| `--provenance-extra '<json object>'` | dataset, geometry, product | Each key, merged at the top level |
+
+- All three are optional and absent unless given. Invalid input is refused before any file is written.
+- The values go into the provenance file and `provenanceJson`, and are removed from the top-level run body, like the `workflowTemplate*` fields of PR #169. The app's run schemas therefore need not know them.
+- `--provenance-extra` may not use a reserved key (`RESERVED_PROVENANCE_KEYS` in `csdr/provenance.py`): any field of section 7.1, `provenanceJson`, `sourceSha256`, `sourceVersionId`, `datasetId`, `geometriesId`, `productId` and the `workflowTemplate*` fields.
 
 #### `csdr provenance dataset` (`cli_provenance.py`)
 
@@ -430,6 +559,38 @@ The dataset run ID is generated by the database. It is only **logged** (`dataset
 | `--overwrite` | `False` | |
 
 `dataType` is always `parquet`.
+
+### 5.6 Proposed: `csdr convert raster-to-stac` (`cli_conversion.py`, `raster_stac.py`)
+
+Proposed in csdr-cloud-spatial PR #172, checked 2026-11-26 at `c647c38`. One band of a GeoTIFF becomes COGs with one STAC item each, plus a STAC collection. The existing `csdr stac index` then writes the `stac-geoparquet` index that `process-geometry` reads. The full option semantics are in the PR's [raster-to-stac.md](https://github.com/SustainableDevelopmentReform/csdr-cloud-spatial/blob/feat/raster-to-stac-and-zonal-statistics/docs/raster-to-stac.md).
+
+**The raster is never warped.** The COGs keep the source CRS, resolution, pixel grid, data type and nodata, so an area is a count of native cells times the native cell area. Only the optional display copy may be reprojected, and it is never a measurement input.
+
+| Option | Default | Notes |
+|---|---|---|
+| `--source` | req | One `.tif` or `.tiff`: local, `s3://` or `https://`. Store URLs are staged to local disk and hashed |
+| `--target-location` | req | Folder for `cogs/`, `items/` and `collection.json`. Local paths are made absolute so STAC hrefs resolve |
+| `--asset-name` | req | The STAC asset key, which is the `indicator-name` of the product's indicators |
+| `--datetime` | req | ISO date or datetime for every item. One run per epoch |
+| `--collection`, `--target-filename`, `--band` | the slug, the source stem, `1` | A second run into the same target with the same collection extends it |
+| `--tile-size` or `--tile-degrees` | one item | Tiles aligned to the source pixel grid. All-nodata tiles are skipped and counted |
+| `--classification-table`, `--class-value-column`, `--class-name-column`, `--class-extra-columns` | none | A `.dbf`, `.csv`, `.json` or GDAL `.aux.xml` table that becomes `classification:classes`. It describes the classes; it does not select them. Products still select with `indicator-value` |
+| `--display-copy`, `--display-crs`, `--display-resolution`, `--display-resampling` | none | One coarser COG for map display |
+| `--nodata` | the source value | Sets or replaces nodata, recorded as a method note |
+| `--source-sha256` | none | Verified before anything is written. The computed hash is always recorded |
+| `--item-properties`, `--overview-resampling`, `--num-threads` | none, by data type, `ALL_CPUS` | |
+| `--overwrite` | on | Removes this slug's items and COGs from an earlier tiling. `--no-overwrite` resumes an interrupted run |
+
+Outputs:
+
+```text
+{target}/cogs/<slug>_<row>_<col>.tif     one COG per tile with data (DEFLATE, 512 blocks, overviews)
+{target}/items/<slug>_<row>_<col>.json   one STAC 1.1 item per COG (proj, raster:bands, classification:classes)
+{target}/collection.json
+{display}/<slug>_display.tif             optional display copy
+```
+
+Step: "Convert raster band to N COGs indexed by STAC items". Then index every `items/*.json` with `csdr stac index --source-stac-items ...` and register the index with `csdr provenance dataset --dataset-type stac-geoparquet`, passing the step's hash as `--source-sha256` (section 5.5).
 
 ## 6. Storage layout convention
 
@@ -491,6 +652,8 @@ Inputs are referenced by URL and run ID, not by content hash:
 - A product provenance carries `datasetRunId` and `geometriesRunId`.
 - Every per-geometry product JSON carries `geometryProvenanceUrl` and `datasetProvenanceUrl`.
 - Each workflow step records its CLI inputs and outputs.
+
+**Proposed** (in csdr-cloud-spatial PR #171, checked 2026-11-26 at `5f06c59`): optional `sourceSha256` and `sourceVersionId` (dataset and geometry) and any keys declared with `--provenance-extra` (all three kinds), at the top level of the file and of `provenanceJson`, never in the run body ([section 5.5](#55-provenance-writes-files-and-registers-in-the-app)). `convert vector-to-geoparquet` and `convert raster-to-stac` (PR #172) record the computed SHA-256 of their source in the step's `inputs.source_sha256`, so a source can then be identified by content hash. PR #169 adds `workflowTemplateUrl`, `workflowTemplateKind`, `workflowTemplateName` and `workflowTemplateDigest` in the same way.
 
 **Known issue:** the files in `tests/data/*.provenance.json` use an older snake_case schema (`uuid`, `data_size`, `image_code`, ...) and do not match the current output. Use [examples/provenance](../../examples/provenance/README.md) instead.
 
@@ -590,6 +753,13 @@ The decision rules for laptop, VM and cluster placement are in [compute-placemen
 | `provenance dataset`, `provenance product` | Trivial | One HEAD, one write, and a few POSTs (product: one per indicator × timePoint) |
 | `provenance geometry --post-geometry-outputs` | Light to moderate | WKB plus base64 per feature. POSTs of 50 features each can be large for complex polygons |
 | `helpers *`, `version` | Trivial | |
+| Proposed: `convert vector-to-geoparquet` (PR #171) | Moderate, single step | The whole selection is held in memory (geopandas); `--where` and `--keep-columns` reduce it. Store URL sources are staged to temporary disk. tippecanoe for PMTiles |
+| Proposed: `convert raster-to-stac` (PR #172) | I/O-bound, windowed | Each tile is copied from a windowed VRT by GDAL's COG driver, so no tile and no raster is held in memory. Memory is bounded by `GDAL_CACHEMAX` and one 16 M-cell strip of the all-nodata check. A store URL source is staged to local disk (one copy). Compression uses all cores by default |
+| Proposed: `products process-geometry` with zonal families (PR #172) | **Heavy**, as the raster path | Each geometry part holds a dense in-memory boolean array over the loaded grid, 1 byte per cell: the boundary mask (`raster_boundary_mask` in `csdr/utils.py`), combined in place with the extent mask when the sources do not cover the grid. The linear percentile method also keeps every valid value (8 bytes per cell); the histogram method keeps only its bins. A huge single geometry at fine resolution therefore needs large memory, even though parts over 500,000 km² are still tiled into 500 km tiles |
+| Proposed: `products vector-aggregate` (PR #173) | Moderate, network-bound, per boundary | SedonaDB per boundary over the partition prefix, like the `geoparquet` area path. The candidate features of one boundary are held in memory. Batched with `--geometry-ids` |
+| Proposed: `products prepare-precomputed`, `products bind-regions` (PR #173), `helpers indicator-families` (PR #171) | Light | Local files of up to 32 MiB and a few catalogue `GET`s |
+
+Rows marked Proposed were checked on 2026-11-26 at the pull request heads listed in [section 14](#14-proposed-changes-in-open-pull-requests-checked-2026-11-26).
 
 Only `process-geometry` uses Dask. The ingestion commands use asyncio and obstore concurrency (semaphores of 16 to 1000).
 
@@ -712,6 +882,7 @@ This section is a summary. The full procedure is in [adding-a-dataset.md](../30-
 - **Geometry:** add `csdr/cli_geometry_<name>.py` with a `cache` command, then reuse `convert zip-to-parquet` and `provenance geometry`.
 - **Indicator:** add the key to `KNOWN_INDICATORS` in `csdr/cli_products.py`. It must match one of the three regex families, and an indicator with the same ID must exist in the app.
 - Then add Makefile targets and an Argo `WorkflowTemplate` ([workflow-templates.md](../30-processing/workflow-templates.md)).
+- **Proposed** (csdr-cloud-spatial PRs #171, #172 and #173, checked 2026-11-26 at `5f06c59`, `c647c38` and `b1ce337`): a single vector file becomes a dataset or a geometry set with `convert vector-to-geoparquet`; a single-band GeoTIFF becomes a `stac-geoparquet` dataset with `convert raster-to-stac` then `stac index`; an indicator id that matches a registry family needs no code change; `vector-aggregate` and `prepare-precomputed` take their indicator ids from a specification. The proposed rows are in [adding-a-dataset.md](../30-processing/adding-a-dataset.md).
 
 ## 12. Direction of travel: generic ingestion
 
@@ -760,6 +931,44 @@ The code shows a move from per-dataset command groups towards generic ones. The 
     - `seagrass index` hard-codes its collection.
     - `toolz`, `dateutil` and `pyproj` are imported but not declared as direct dependencies.
     - `examples/global-mangrove-watch/Load_from_parquet.ipynb` imports a function that no longer exists.
+
+**Proposed fixes in open pull requests** (checked 2026-11-26 at the heads in [section 14](#14-proposed-changes-in-open-pull-requests-checked-2026-11-26)). None of them is on `main`:
+
+| Known issue | Pull request | Effect |
+|---|---|---|
+| 3, lower-cased paths | #169 | Fixed: only the URL scheme is normalised. `provenanceUrl` keeps its case (release note in the PR) |
+| 6, vector area path | #173, #171 | Partly, through the new engine: `vector-aggregate` clips (`ST_Intersection`) and takes its classes and counting rule from its specification, and `vector-to-geoparquet --filter-geometry <region> --clip` clips at conversion. The `geoparquet` path of `process-geometry` is unchanged, pending a decision in #170 |
+| 8, `.shp`-only rename | #171 | Fixed: `zip-to-parquet` accepts GeoPackage and GeoJSON members and writes `<member stem>.parquet` |
+| 10, POSTs without timeout or retry | #169 | Partly: `(connect, read)` timeouts, configurable with `CSDR_API_CONNECT_TIMEOUT` and `CSDR_API_READ_TIMEOUT`, and redirects refused. POSTs are still not idempotent and not retried |
+| 11, hard-coded region and unsigned reads | #173 | For the new `vector-aggregate` engine only, through `csdr/parquet_source.py` (region from the environment, single private objects staged with credentials). `products.py` is unchanged, pending a decision in #170 |
+
+The inference in [adding-a-dataset.md](../30-processing/adding-a-dataset.md#23-products-and-indicators) that `sum-*-area` without `indicator-value` "probably includes zero and nodata cells" is superseded by #172: nodata cells are never counted, and the affected runs change value when they are re-run.
+
+## 14. Proposed changes in open pull requests (checked 2026-11-26)
+
+Four open pull requests to `csdr-cloud-spatial` would change this document. None is merged, and `main` is still `f6cda09`. They are stacked: #169 targets `main`, #171 is based on #169's branch, #172 on #171's, and #173 on #172's (it merges #172 rather than rebasing). The design conversation is issue [#170](https://github.com/SustainableDevelopmentReform/csdr-cloud-spatial/issues/170). Each row was read from the pull request's diff and body at the head shown. The pull requests' own `docs/` files are the detailed reference; this guide links to them instead of copying them.
+
+| PR | Head | Capability | What changes for a reader of this document | Known issues addressed |
+|---|---|---|---|---|
+| [#169](https://github.com/SustainableDevelopmentReform/csdr-cloud-spatial/pull/169), branch `fix/fork-backports-1` | `492b187` | Case-preserving URLs, API transport hardening, `CSDR_PROVENANCE_STEPS_DIR`, `--workflow-template-*` options, `pillow>=13.0.0` | Section 3 gains `CSDR_API_CONNECT_TIMEOUT`, `CSDR_API_READ_TIMEOUT`, `CSDR_API_ORGANIZATION_ID` (sent as `x-sdf-active-organization-id` after a membership check) and `CSDR_PROVENANCE_STEPS_DIR` (overrides `/tmp/provenance-steps`). Section 5.5 gains `--workflow-template-url`, `--workflow-template-kind`, `--workflow-template-name` and `--workflow-template-digest`, written to the file and `provenanceJson` only. Section 9.1: timeouts, and redirects refused | 3; 10 partly |
+| [#171](https://github.com/SustainableDevelopmentReform/csdr-cloud-spatial/pull/171), branch `feat/generic-vector-conversion-and-indicator-registry` | `5f06c59` | `convert vector-to-geoparquet`; `zip-to-parquet` on the same engine (GeoPackage and GeoJSON members); `csdr/indicators.py` registry and `helpers indicator-families`; `list-geometries-years --batch-size` and `process-geometry --geometry-ids`; `provenance ... --source-sha256 --source-version-id --provenance-extra`; `utils.partition_parquet` | Sections 5.2, 5.3, 5.4 (registry, batching, `consolidate`), 5.5, 7 and 8 | 8 |
+| [#172](https://github.com/SustainableDevelopmentReform/csdr-cloud-spatial/pull/172), branch `feat/raster-to-stac-and-zonal-statistics` | `c647c38` | `convert raster-to-stac`; zonal statistics families (`mean-`, `p10/p25/p50/p75/p90-`, `valid-fraction-`, `distinct-<x>-count`); `--raster-all-touched/--raster-cell-centre`; `--percentile-method`; nodata excluded from valid cells; output `metadata` passthrough and null and NaN skipping in `parse_outputs` | Sections 5.4 (families, options), 5.6 and 8. Section 9.2: a posted product output may carry its method `metadata` (run-level keys left out, omitted when empty); the app's `POST /api/v0/product-output/bulk` already accepts an optional, nullable `metadata` per output ([OpenAPI snapshot](../../examples/downstream/openapi-reference-0.3.3.json)) | The nodata inference in adding-a-dataset.md section 2.3 |
+| [#173](https://github.com/SustainableDevelopmentReform/csdr-cloud-spatial/pull/173), branch `feat/vector-aggregate-and-prepared-values` | `b1ce337` | `products vector-aggregate` (specification v1), `products prepare-precomputed` (JSON or Parquet), `products bind-regions`, `csdr/catalogue.py` reader, `csdr/parquet_source.py` staging | Sections 5.4 and 8. Section 3 gains `CSDR_PARQUET_SOURCE_MAX_BYTES` (staging limit, default 8 GiB). The toolkit makes read-only catalogue `GET`s through a new `app_integration._get` with #169's rules | 6 partly; 11 for the new engine only |
+
+### Behaviour changes to existing commands
+
+These are the release notes from the pull request bodies, confirmed in the code at the heads above:
+
+1. #169: store URLs keep their case, so `provenanceUrl` of a mixed-case path is no longer lower-cased. A POST that used to hang or follow a redirect now fails with a clear error.
+2. #171: `process_indicators_for_geometry` raises for an id that matches no family. The CLI already refused such ids.
+3. #171: `consolidate` templates only the geometry id values in the recorded command, not every occurrence of that string.
+4. #171: `zip-to-parquet` reads through pyogrio `/vsizip` from a staged copy, refuses an empty source, builds PMTiles from an EPSG:4326 copy, names the member kind in its step label and records `source_sha256`. Shapefile outputs are the same files at the same paths.
+5. #171: `zip-to-parquet` output columns put `geometry` after the attribute columns instead of first (values, dtypes, CRS and paths unchanged), and zip members must be `.shp`, `.gpkg`, `.geojson` or `.json` entries. No Makefile target is affected.
+6. #171: `partition_parquet`, used by `aca index`, reprojects partitions to EPSG:4326 when the source is in another CRS, uses integer bins and skips null centroids. ACA file names are unchanged.
+7. #172: `sum-*-area` over an integer raster with a non-NaN nodata changes value in two cases: without `indicator-value`, nodata cells are no longer counted; with the nodata value itself selected as `indicator-value`, the result is now 0. Every `sum-*-area` target in the public Makefile selects a real class value, so none of the reference products changes. Flag runs of the two kinds for reprocessing.
+8. #172: `parse_outputs` skips null and NaN indicator values instead of posting them, and posts a row's method metadata with its output, leaving out the run-level keys `command`, `geometryProvenanceUrl` and `datasetProvenanceUrl` (`RUN_LEVEL_METADATA_KEYS`). `metadata` is omitted when nothing else remains, so existing products post exactly the body they post today.
+
+Left out of all four pull requests, for a maintainers' decision in #170: clipped area in the existing `geoparquet` path, missing coverage as an error (`--on-missing-coverage`, `--allow-empty-raster-parts`), and how `products.py` opens private sources. `sum-*-area` keeps returning 0.0 with a warning when nothing covers a geometry.
 
 ## Related
 

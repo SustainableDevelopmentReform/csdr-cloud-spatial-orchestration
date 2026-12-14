@@ -6,6 +6,8 @@
 
 Checked against `csdr-cloud-spatial@f6cda09` (2026-11). The generic replacement for the per-dataset pattern described here is proposed in [generic-data-ingestion.md](generic-data-ingestion.md). Command options are in [processing-toolkit.md](../10-components/processing-toolkit.md#5-cli-reference).
 
+Rows and notes marked **Proposed (PR #N)** describe open pull requests to `csdr-cloud-spatial`, checked on 2026-11-26 at their heads: #171 at `5f06c59`, #172 at `c647c38`, #173 at `b1ce337`. They are not on `main`. Summary: [processing-toolkit.md section 14](../10-components/processing-toolkit.md#14-proposed-changes-in-open-pull-requests-checked-2026-11-26).
+
 ## 1. What you are adding
 
 | Thing | Where it lives | Created by |
@@ -34,11 +36,13 @@ The product engine (`csdr/products.py`) can only read two `dataType` values. Eve
 | **Zipped GeoTIFFs** (no STAC) | GMW-style `cache`, then `extract` (COG and STAC item per TIFF), then `index` | Yes: copy and adapt. The collection name `gmw`, the asset key `mangrove` and the datetime rules are hard-coded in `cli_dataset_gmw.py` | `stac-geoparquet` | `csdr/cli_dataset_gmw.py` |
 | **Zipped vector polygons** (GeoPackage or shapefile) to measure *area of* | ACA-style `extract`, then `index` (merged GeoParquet, PMTiles, and `partition/*.parquet` on an 18° grid) | Yes: copy and adapt. The layer path `Reef-Extent/reefextent.gpkg` is hard-coded | `geoparquet` | `csdr/cli_dataset_aca.py` |
 | **Remote partitioned Parquet** of features to *count* (e.g. building footprints) | Buildings-style bounding-box index of the remote files (`buildings.parquet`) | Yes, plus a `products.py` change unless the layout is identical | `geoparquet` (`count-*` indicators only) | `csdr/cli_dataset_buildings.py`, `_get_count_points_in_polygon_geoparquet` in `csdr/products.py` |
+| **Any single vector file** (shapefile, GeoPackage, GeoJSON or GeoParquet, zipped or not) to measure *area of* | Proposed (PR #171): `csdr convert vector-to-geoparquet --source <file> --target-location <dir> --target-filename <slug> --partition` | No | `geoparquet` | [vector-conversion.md](https://github.com/SustainableDevelopmentReform/csdr-cloud-spatial/blob/feat/generic-vector-conversion-and-indicator-registry/docs/vector-conversion.md) on the PR branch |
+| **Single-band GeoTIFF**, categorical or continuous, without STAC | Proposed (PR #172): `csdr convert raster-to-stac --asset-name <band> --datetime <date> [--tile-degrees <d>]`, then `csdr stac index` over `items/*.json` | No | `stac-geoparquet` | [raster-to-stac.md](https://github.com/SustainableDevelopmentReform/csdr-cloud-spatial/blob/feat/raster-to-stac-and-zonal-statistics/docs/raster-to-stac.md) on the PR branch |
 | NetCDF, Zarr, CSV, non-COG GeoTIFF without zip, WMS, anything else | Not supported. Convert to COGs with STAC items outside the toolkit, then use `stac index` | n/a | n/a | [generic-data-ingestion.md](generic-data-ingestion.md) |
 
 Prefer the two no-code paths. If a source can be published as static STAC items over COGs, do that and use `stac index`.
 
-For vector area datasets, read the known issues first. The GeoParquet area path ignores `indicator-name` and `indicator-value`, and it over-counts polygons that cross the geometry boundary because it does not clip them ([processing-toolkit.md](../10-components/processing-toolkit.md#13-known-issues-checked-2026-11-csdr-cloud-spatialf6cda09)).
+For vector area datasets, read the known issues first. The GeoParquet area path ignores `indicator-name` and `indicator-value`, and it over-counts polygons that cross the geometry boundary because it does not clip them ([processing-toolkit.md](../10-components/processing-toolkit.md#13-known-issues-checked-2026-11-csdr-cloud-spatialf6cda09)). Proposed (PR #171, PR #173): clip at conversion with `vector-to-geoparquet --filter-geometry <region> --clip`, or measure with `products vector-aggregate`, which clips and declares its counting rule (section 2.3).
 
 ### 2.2 Geometries
 
@@ -49,6 +53,8 @@ For vector area datasets, read the known issues first. The GeoParquet area path 
 | Subset of an existing geometry set | `csdr helpers filter-geometries-by-name --source-url <parquet> --target-url <runs/{run_id}/x.parquet> --geometry-names a,b`, then `provenance geometry` | No. The `csdr-id`s are regenerated |
 | Zipped GeoPackage | Not supported by `convert zip-to-parquet` (only `.shp` is renamed to `.parquet`) | Convert to a zipped shapefile first, or fix the rename in `cli_conversion.py` |
 | GeoJSON, GeoParquet, a WFS service | Not supported directly | Produce a GeoParquet with `csdr-id` and `csdr-name` columns some other way, then run `provenance geometry`. The columns are documented in [processing-toolkit.md](../10-components/processing-toolkit.md#52-geometries) |
+| Zipped GeoPackage (single layer) or GeoJSON | Proposed (PR #171): `convert zip-to-parquet` as for a shapefile. The output is `<member stem>.parquet` | No |
+| GeoPackage, GeoJSON or GeoParquet file, zipped or not | Proposed (PR #171): `csdr convert vector-to-geoparquet --source <file> --name-field <unique column> [--where "<filter>"] [--create-pmtiles]` into `runs/{run_id}/`, then `provenance geometry` | No |
 
 Requirements for every geometry set:
 
@@ -66,11 +72,17 @@ A product is one dataset × one geometry set. It needs no new code if:
 - the indicator key already exists in `KNOWN_INDICATORS`; or
 - the new key matches an existing family: `sum-<x>-area`, `count-<x>`, or `percent-<x>-area` (which needs `sum-<x>-area` in the same run).
 
+Proposed (PR #171): with the indicator registry, a key that matches a family needs no change at all. Today it must still be added to `KNOWN_INDICATORS` (first row below).
+
 | Need | Change |
 |---|---|
 | New area indicator for a raster, e.g. `sum-kelp-area` | Add the key to `KNOWN_INDICATORS` (`csdr/cli_products.py`). No `products.py` change |
 | Percentage of geometry area | Add `percent-<x>-area` and request it together with `sum-<x>-area` |
 | A new statistic (mean, max, class histogram, ...) | New regex family and computation in `process_indicators_for_geometry` (`csdr/products.py`), plus the key in `KNOWN_INDICATORS` |
+| Proposed (PR #171): a new key that follows a family | No change: the registry accepts it. Check with `csdr helpers indicator-families` |
+| Proposed (PR #172): mean, percentiles, valid fraction or distinct class count of a raster | No code: `mean-<x>`, `p10-<x>` to `p90-<x>`, `valid-fraction-<x>`, `distinct-<x>-count` over a `stac-geoparquet` dataset. A boundary with no valid cell raises instead of giving 0. See [zonal-statistics.md](https://github.com/SustainableDevelopmentReform/csdr-cloud-spatial/blob/feat/raster-to-stac-and-zonal-statistics/docs/zonal-statistics.md) on the PR branch |
+| Proposed (PR #173): areas, counts, attribute sums or distinct attribute values over a vector dataset, with a declared counting rule | No code: `csdr products vector-aggregate --spec <specification v1>`. Indicator ids come from the specification, not the registry. See [vector-aggregate.md](https://github.com/SustainableDevelopmentReform/csdr-cloud-spatial/blob/feat/vector-aggregate-and-prepared-values/docs/vector-aggregate.md) on the PR branch |
+| Proposed (PR #173): values already computed elsewhere | No code: `csdr products bind-regions`, then `csdr products prepare-precomputed`, with the dataset run declared through `csdr provenance dataset --provenance-extra`. See [precomputed-products.md](https://github.com/SustainableDevelopmentReform/csdr-cloud-spatial/blob/feat/vector-aggregate-and-prepared-values/docs/precomputed-products.md) on the PR branch |
 | A new vector layout | New branch in `_get_area_m2_from_dataset_geometry` (or a sibling function) in `csdr/products.py`, keyed on something more specific than `dataType == "geoparquet"` (today that branch always assumes `{dir}/partition/`) |
 
 `indicator-name` in `--indicators-to-extract` is the **band or asset key** of the dataset:
@@ -81,6 +93,8 @@ A product is one dataset × one geometry set. It needs no new code if:
 
 It is also the name of the output folder, and it must be passed again to `consolidate --indicator-name`. `indicator-value` selects the pixel values to count. It can be a number or a comma-separated string. With `null`, every cell inside the geometry that is not NaN is counted. For integer rasters loaded without a NaN nodata value, that probably includes zero and nodata cells (inferred from `xarray_calculate_area_m2` in `csdr/utils.py`), so always set a value.
 
+Proposed (in csdr-cloud-spatial PR #172, checked 2026-11-26 at `c647c38`): validity (finite and not the declared nodata) is decided before the class selection, so nodata cells are never counted. This supersedes the inference above. `sum-*-area` runs over integer rasters with a non-NaN nodata change value when they are re-run in two cases: without `indicator-value`, and with the nodata value itself selected as `indicator-value` (now 0). Every `sum-*-area` target in the public Makefile selects a real class value, so the reference products do not change (release note in the PR).
+
 ## 3. Code changes in the toolkit
 
 Make these changes in a branch of the public `csdr-cloud-spatial` repository.
@@ -90,6 +104,7 @@ Make these changes in a branch of the public `csdr-cloud-spatial` repository.
 | `csdr/cli_dataset_<name>.py` or `csdr/cli_geometry_<name>.py` | New Typer sub-app. Each command must end with `write_step(label=..., inputs=..., outputs=...)` so that it appears in `workflowDag`. Fan-out commands (one invocation per item) should **not** write a step. Write a summary step in the command that follows, with `source_function=` pointing at the fan-out function, as `gmw index` does for `gmw extract` |
 | `csdr/cli.py` | Import the app and register it: `app.add_typer(<name>_app, name="<name>", help="...")` |
 | `csdr/cli_products.py` | Add new indicator keys to `KNOWN_INDICATORS` |
+| `csdr/indicators.py` (proposed, PR #171) | The indicator registry. A key that follows a family needs no change. A new statistic is a new family: a regex, a handler in `process_indicators_for_geometry` and tests |
 | `csdr/products.py` | Only for new statistics or new vector layouts (section 2.3) |
 | `Makefile` | Add `<kind>-<slug>-<step>-local`, `-s3` and `provenance-...-db` targets, following the existing ones. The Makefile is the reference that the cluster templates are built from |
 | `tests/` | Add a unit test with a tiny local fixture (see `tests/conftest.py`, which provides a moto S3 server) |
@@ -199,6 +214,7 @@ Only the provenance step mounts the API secret. Resources for `process-geometry`
 - [ ] The source shape is mapped to a path in section 2. The no-code path is used where possible.
 - [ ] Any new module calls `write_step` at the end of every non-fan-out command, and is registered in `csdr/cli.py`.
 - [ ] New indicator keys are in `KNOWN_INDICATORS` and match a supported family.
+- [ ] Proposed (PR #171), once your image has the registry: the key matches a family listed by `csdr helpers indicator-families`, and no `KNOWN_INDICATORS` edit is needed.
 - [ ] `products.py` is changed only if the statistic or vector layout is new, and that change has a test.
 - [ ] Makefile `-local`, `-s3` and `provenance-...-db` targets are added.
 - [ ] Slugs and versions are lower-case kebab with a dashed semver version.
